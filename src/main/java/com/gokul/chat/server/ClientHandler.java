@@ -11,6 +11,7 @@ import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 public class ClientHandler implements Runnable, ChatSession {
     private static final Logger logger = Log.get(ClientHandler.class);
@@ -28,7 +29,7 @@ public class ClientHandler implements Runnable, ChatSession {
     @Override public String getUsername() { return username; }
 
     @Override
-    public void sendUsers(List<String> onlineUsers) {
+    public void sendPresence(List<String> onlineUsers, Map<String, Long> lastSeenMap) {
         send("USERS|" + String.join(",", onlineUsers));
     }
 
@@ -57,6 +58,8 @@ public class ClientHandler implements Runnable, ChatSession {
         }
     }
 
+    @Override public void sendTyping(String convKey, String from, boolean typing) {}
+    @Override public void sendReceipt(String convKey, String reader, String status, long timestamp) {}
     @Override public void sendGroupUpdated(GroupInfo group) {
         send("SYSTEM|Added to group: " + group.name());
     }

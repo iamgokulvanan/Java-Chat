@@ -47,6 +47,7 @@ public final class Database {
                     username VARCHAR(40) NOT NULL UNIQUE,
                     password_hash VARCHAR(256) NOT NULL,
                     avatar_data LONGTEXT,
+                    last_seen BIGINT DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """;
@@ -76,26 +77,36 @@ public final class Database {
                     content LONGTEXT NOT NULL,
                     edited BOOLEAN DEFAULT FALSE,
                     deleted BOOLEAN DEFAULT FALSE,
+                    delivered_at BIGINT DEFAULT 0,
+                    read_at BIGINT DEFAULT 0,
                     created_at BIGINT NOT NULL
                 )
                 """;
         try (Connection c = getConnection();
              Statement stmt = c.createStatement()) {
             stmt.execute(createUsers);
-            // Idempotent migration for pre-existing users table without avatar_data.
-            try {
-                stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data LONGTEXT");
-            } catch (SQLException ignored) {
-                try { stmt.execute("ALTER TABLE users ADD COLUMN avatar_data LONGTEXT"); } catch (SQLException ignored2) {}
-            }
+            addColumnIfMissing(stmt, "users", "avatar_data", "LONGTEXT");
+            addColumnIfMissing(stmt, "users", "last_seen", "BIGINT DEFAULT 0");
             stmt.execute(createGroups);
             stmt.execute(createGroupMembers);
             stmt.execute(createMessages);
+            addColumnIfMissing(stmt, "messages", "delivered_at", "BIGINT DEFAULT 0");
+            addColumnIfMissing(stmt, "messages", "read_at", "BIGINT DEFAULT 0");
             try {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_key, created_at)");
             } catch (SQLException ignored) {}
         }
         logger.info("Database ready ({}): {}", usingEmbeddedH2 ? "embedded H2 MySQL mode" : "external JDBC", url);
+    }
+
+    private static void addColumnIfMissing(Statement stmt, String table, String column, String definition) {
+        try {
+            stmt.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + column + " " + definition);
+        } catch (SQLException ignored) {
+            try {
+                stmt.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+            } catch (SQLException ignored2) {}
+        }
     }
 
     public Connection getConnection() throws SQLException {

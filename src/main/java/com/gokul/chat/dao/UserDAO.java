@@ -9,14 +9,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class UserDAO {
-    public record UserProfile(String username, String avatar) {}
+    public record UserProfile(String username, String avatar, long lastSeen) {}
 
     public boolean register(String username, String password) throws SQLException {
-        String sql = "INSERT INTO users(username, password_hash) VALUES (?, ?)";
+        String sql = "INSERT INTO users(username, password_hash, last_seen) VALUES (?, ?, ?)";
         try (Connection c = Database.getInstance().getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, username);
             ps.setString(2, PasswordUtil.hash(password));
+            ps.setLong(3, System.currentTimeMillis());
             ps.executeUpdate();
             return true;
         } catch (SQLIntegrityConstraintViolationException e) {
@@ -53,15 +54,29 @@ public class UserDAO {
         }
     }
 
+    public void updateLastSeen(String username, long epochMs) throws SQLException {
+        String sql = "UPDATE users SET last_seen = ? WHERE username = ?";
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, epochMs);
+            ps.setString(2, username);
+            ps.executeUpdate();
+        }
+    }
+
     public List<UserProfile> listProfiles() throws SQLException {
-        String sql = "SELECT username, avatar_data FROM users ORDER BY LOWER(username)";
+        String sql = "SELECT username, avatar_data, COALESCE(last_seen, 0) AS last_seen FROM users ORDER BY LOWER(username)";
         List<UserProfile> list = new ArrayList<>();
         try (Connection c = Database.getInstance().getConnection();
              PreparedStatement ps = c.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String av = rs.getString("avatar_data");
-                list.add(new UserProfile(rs.getString("username"), av == null ? "" : av));
+                list.add(new UserProfile(
+                        rs.getString("username"),
+                        av == null ? "" : av,
+                        rs.getLong("last_seen")
+                ));
             }
         }
         return list;

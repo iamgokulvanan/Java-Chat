@@ -61,6 +61,8 @@ public final class WebChatServer {
         server.createContext("/api/send", this::handleSend);
         server.createContext("/api/edit", this::handleEdit);
         server.createContext("/api/delete", this::handleDelete);
+        server.createContext("/api/typing", this::handleTyping);
+        server.createContext("/api/read", this::handleRead);
         server.createContext("/api/groups", this::handleGroups);
         server.createContext("/api/groups/delete", this::handleDeleteGroup);
         server.createContext("/api/avatar", this::handleAvatar);
@@ -170,6 +172,7 @@ public final class WebChatServer {
                 usersJson.append("{\"username\":").append(jsonStr(p.username()))
                         .append(",\"avatar\":").append(jsonStr(p.avatar()))
                         .append(",\"online\":").append(onlineSet.contains(p.username()))
+                        .append(",\"lastSeen\":").append(p.lastSeen())
                         .append('}');
             }
             usersJson.append(']');
@@ -355,6 +358,37 @@ public final class WebChatServer {
         } catch (Exception e) {
             logger.error("Web delete error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not delete message.\"}");
+        }
+    }
+
+    private void handleTyping(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            Map<String, Object> body = parseJson(readBody(ex));
+            WebSession session = authToken(str(body, "token"));
+            if (session == null) { sendJson(ex, 401, "{\"ok\":false}"); return; }
+            String type = safeTrim(str(body, "type"));
+            String to = safeTrim(str(body, "to"));
+            boolean typing = "true".equalsIgnoreCase(str(body, "typing"));
+            hub.notifyTyping(session.username, type, to, typing);
+            sendJson(ex, 200, "{\"ok\":true}");
+        } catch (Exception e) {
+            sendJson(ex, 500, "{\"ok\":false}");
+        }
+    }
+
+    private void handleRead(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            Map<String, Object> body = parseJson(readBody(ex));
+            WebSession session = authToken(str(body, "token"));
+            if (session == null) { sendJson(ex, 401, "{\"ok\":false}"); return; }
+            String type = safeTrim(str(body, "type"));
+            String target = safeTrim(str(body, "target"));
+            int count = hub.markRead(session.username, type, target);
+            sendJson(ex, 200, "{\"ok\":true,\"updated\":" + count + "}");
+        } catch (Exception e) {
+            sendJson(ex, 500, "{\"ok\":false}");
         }
     }
 
@@ -559,6 +593,8 @@ public final class WebChatServer {
                 + ",\"text\":" + jsonStr(m.content())
                 + ",\"edited\":" + m.edited()
                 + ",\"deleted\":" + m.deleted()
+                + ",\"deliveredAt\":" + m.deliveredAt()
+                + ",\"readAt\":" + m.readAt()
                 + ",\"createdAt\":" + m.createdAt() + "}";
     }
 
@@ -709,8 +745,29 @@ public final class WebChatServer {
         @Override public String getUsername() { return username; }
 
         @Override
-        public void sendUsers(List<String> onlineUsers) {
-            sendEvent("{\"type\":\"users\",\"users\":" + jsonArray(onlineUsers) + "}");
+        public void sendPresence(List<String> onlineUsers, Map<String, Long> lastSeenMap) {
+            StringBuilder ls = new StringBuilder("{");
+            int i = 0;
+            for (Map.Entry<String, Long> e : lastSeenMap.entrySet()) {
+                if (i++ > 0) ls.append(',');
+                ls.append(jsonStr(e.getKey())).append(':').append(e.getValue() == null ? 0L : e.getValue());
+            }
+            ls.append('}');
+            sendEvent("{\"type\":\"users\",\"users\":" + jsonArray(onlineUsers) + ",\"lastSeen\":" + ls + "}");
+        }
+
+        @Override
+        public void sendTyping(String convKey, String from, boolean typing) {
+            sendEvent("{\"type\":\"typing\",\"convKey\":" + jsonStr(convKey)
+                    + ",\"from\":" + jsonStr(from) + ",\"typing\":" + typing + "}");
+        }
+
+        @Override
+        public void sendReceipt(String convKey, String reader, String status, long timestamp) {
+            sendEvent("{\"type\":\"receipt\",\"convKey\":" + jsonStr(convKey)
+                    + ",\"reader\":" + jsonStr(reader)
+                    + ",\"status\":" + jsonStr(status)
+                    + ",\"timestamp\":" + timestamp + "}");
         }
 
         @Override
