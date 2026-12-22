@@ -41,17 +41,59 @@ public final class Database {
     public boolean isUsingEmbeddedH2() { return usingEmbeddedH2; }
 
     public void initialize() throws SQLException {
-        String createUsersTable = """
+        String createUsers = """
                 CREATE TABLE IF NOT EXISTS users (
                     id BIGINT PRIMARY KEY AUTO_INCREMENT,
                     username VARCHAR(40) NOT NULL UNIQUE,
                     password_hash VARCHAR(256) NOT NULL,
+                    avatar_data LONGTEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """;
+        String createGroups = """
+                CREATE TABLE IF NOT EXISTS chat_groups (
+                    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                    name VARCHAR(60) NOT NULL,
+                    created_by VARCHAR(40) NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """;
+        String createGroupMembers = """
+                CREATE TABLE IF NOT EXISTS group_members (
+                    group_id BIGINT NOT NULL,
+                    username VARCHAR(40) NOT NULL,
+                    PRIMARY KEY (group_id, username)
+                )
+                """;
+        String createMessages = """
+                CREATE TABLE IF NOT EXISTS messages (
+                    id VARCHAR(36) PRIMARY KEY,
+                    conv_type VARCHAR(10) NOT NULL,
+                    conv_key VARCHAR(120) NOT NULL,
+                    sender VARCHAR(40) NOT NULL,
+                    recipient VARCHAR(60) NOT NULL,
+                    kind VARCHAR(10) NOT NULL,
+                    content LONGTEXT NOT NULL,
+                    edited BOOLEAN DEFAULT FALSE,
+                    deleted BOOLEAN DEFAULT FALSE,
+                    created_at BIGINT NOT NULL
                 )
                 """;
         try (Connection c = getConnection();
              Statement stmt = c.createStatement()) {
-            stmt.execute(createUsersTable);
+            stmt.execute(createUsers);
+            // Idempotent migration for pre-existing users table without avatar_data.
+            try {
+                stmt.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data LONGTEXT");
+            } catch (SQLException ignored) {
+                try { stmt.execute("ALTER TABLE users ADD COLUMN avatar_data LONGTEXT"); } catch (SQLException ignored2) {}
+            }
+            stmt.execute(createGroups);
+            stmt.execute(createGroupMembers);
+            stmt.execute(createMessages);
+            try {
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_key, created_at)");
+            } catch (SQLException ignored) {}
         }
         logger.info("Database ready ({}): {}", usingEmbeddedH2 ? "embedded H2 MySQL mode" : "external JDBC", url);
     }

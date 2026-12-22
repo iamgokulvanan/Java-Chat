@@ -1,5 +1,7 @@
 package com.gokul.chat.server;
 
+import com.gokul.chat.dao.GroupDAO.GroupInfo;
+import com.gokul.chat.dao.MessageDAO.ChatMessage;
 import com.gokul.chat.dao.UserDAO;
 import com.gokul.chat.util.Log;
 import com.gokul.chat.util.Protocol;
@@ -23,29 +25,49 @@ public class ClientHandler implements Runnable, ChatSession {
         this.hub = hub;
     }
 
-    @Override
-    public String getUsername() {
-        return username;
-    }
-
-    @Override
-    public void sendGroup(String from, String text) {
-        send("CHAT|" + from + "|" + Protocol.encode(text));
-    }
-
-    @Override
-    public void sendPrivate(String from, String to, String text) {
-        send("DM|" + from + "|" + to + "|" + Protocol.encode(text));
-    }
-
-    @Override
-    public void sendSystem(String text) {
-        send("SYSTEM|" + text);
-    }
+    @Override public String getUsername() { return username; }
 
     @Override
     public void sendUsers(List<String> onlineUsers) {
         send("USERS|" + String.join(",", onlineUsers));
+    }
+
+    @Override
+    public void sendMessage(ChatMessage msg) {
+        String text = "voice".equals(msg.kind()) ? "[Voice message — open web app to play]" : msg.content();
+        if ("dm".equals(msg.convType())) {
+            send("DM|" + msg.sender() + "|" + msg.recipient() + "|" + Protocol.encode(text));
+        } else {
+            send("CHAT|" + msg.sender() + "|" + Protocol.encode(text));
+        }
+    }
+
+    @Override
+    public void sendMessageEdited(ChatMessage msg) {
+        // Desktop protocol renders fresh text notice for compatibility
+        if ("dm".equals(msg.convType())) {
+            send("DM|" + msg.sender() + "|" + msg.recipient() + "|" + Protocol.encode("(edited) " + msg.content()));
+        }
+    }
+
+    @Override
+    public void sendMessageDeleted(ChatMessage msg) {
+        if ("dm".equals(msg.convType())) {
+            send("SYSTEM|" + msg.sender() + " deleted a message.");
+        }
+    }
+
+    @Override public void sendGroupUpdated(GroupInfo group) {
+        send("SYSTEM|Added to group: " + group.name());
+    }
+
+    @Override public void sendGroupDeleted(long groupId) {}
+    @Override public void sendAvatarUpdated(String username, String avatarDataUrl) {}
+    @Override public void sendUserRegistered(String username) {}
+
+    @Override
+    public void sendSystem(String text) {
+        send("SYSTEM|" + text);
     }
 
     @Override
@@ -66,8 +88,12 @@ public class ClientHandler implements Runnable, ChatSession {
                             continue;
                         }
                         boolean created = userDAO.register(name, pass);
-                        send(created ? "OK|Registration successful. Please log in."
-                                : "ERR|That username is already taken.");
+                        if (created) {
+                            hub.notifyUserRegistered(name);
+                            send("OK|Registration successful. Please log in.");
+                        } else {
+                            send("ERR|That username is already taken.");
+                        }
                     } else if (parts[0].equals("LOGIN") && parts.length == 3) {
                         String name = Protocol.decode(parts[1]);
                         String pass = Protocol.decode(parts[2]);
@@ -79,18 +105,15 @@ public class ClientHandler implements Runnable, ChatSession {
                             hub.join(this);
                             logger.info("{} logged in (desktop)", username);
                         }
-                    } else if (parts[0].equals("MSG") && parts.length == 2) {
-                        if (username == null) { send("ERR|Please log in first."); continue; }
-                        String message = Protocol.decode(parts[1]).trim();
-                        if (!message.isEmpty()) hub.broadcastGroup(username, message);
                     } else if (parts[0].equals("DM") && parts.length == 3) {
                         if (username == null) { send("ERR|Please log in first."); continue; }
                         String to = Protocol.decode(parts[1]).trim();
                         String message = Protocol.decode(parts[2]).trim();
                         if (!to.isEmpty() && !message.isEmpty()) {
-                            boolean delivered = hub.sendPrivate(username, to, message);
-                            if (!delivered) send("ERR|" + to + " is currently offline.");
+                            hub.sendDirectMessage(username, to, "text", message);
                         }
+                    } else if (parts[0].equals("MSG") && parts.length == 2) {
+                        send("ERR|Create or select a person/group in the web app to chat.");
                     } else if (parts[0].equals("QUIT")) {
                         break;
                     } else {
