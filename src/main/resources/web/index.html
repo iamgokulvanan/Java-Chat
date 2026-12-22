@@ -33,6 +33,66 @@
       --error-fg: #991b1b;
     }
 
+    :root[data-theme="dark"] {
+      --bg-app: #0b1120;
+      --bg-surface: #111827;
+      --bg-dark: #020617;
+      --bg-dark-hover: #1e293b;
+      --border: #1f2937;
+      --border-dark: #1e293b;
+      --text-dark: #f1f5f9;
+      --text-muted: #94a3b8;
+    }
+    :root[data-theme="dark"] .chat-header { background: rgba(17,24,39,0.95); }
+    :root[data-theme="dark"] .messages { background-color: #0b1120; background-image: radial-gradient(#1e293b 0.9px, transparent 0.9px); }
+    :root[data-theme="dark"] .msg-row.other .bubble,
+    :root[data-theme="dark"] .typing-bubble,
+    :root[data-theme="dark"] .date-divider,
+    :root[data-theme="dark"] .empty-state,
+    :root[data-theme="dark"] .modal-card,
+    :root[data-theme="dark"] .msg-menu,
+    :root[data-theme="dark"] .emoji-picker,
+    :root[data-theme="dark"] .icon-btn,
+    :root[data-theme="dark"] .menu-btn,
+    :root[data-theme="dark"] .text-input,
+    :root[data-theme="dark"] .composer input,
+    :root[data-theme="dark"] .btn-secondary { background: #1e293b; color: #f1f5f9; border-color: #334155; }
+    :root[data-theme="dark"] .bubble.deleted { background: #1e293b !important; color: #94a3b8 !important; }
+    :root[data-theme="dark"] .msg-menu button { color: #f1f5f9; }
+    :root[data-theme="dark"] .msg-menu button:hover,
+    :root[data-theme="dark"] .member-row:hover,
+    :root[data-theme="dark"] .emoji-picker button:hover { background: #334155; }
+    :root[data-theme="dark"] .edit-bar { background: #1e1b4b; border-color: #3730a3; color: #c7d2fe; }
+
+    .settings-btn {
+      border: 1px solid #334155; background: #1e293b; color: #fff;
+      width: 32px; height: 32px; border-radius: 8px; cursor: pointer;
+      display: grid; place-items: center; font-size: 14px; flex-shrink: 0;
+    }
+    .settings-btn:hover { background: var(--primary); border-color: var(--primary); }
+    .settings-tabs {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      background: var(--bg-app); border: 1px solid var(--border);
+      padding: 4px; border-radius: 10px;
+    }
+    .settings-tabs button {
+      border: 0; background: transparent; padding: 7px 6px; border-radius: 7px;
+      font-size: 12px; font-weight: 600; color: var(--text-muted); cursor: pointer;
+    }
+    .settings-tabs button.active { background: var(--bg-surface); color: var(--text-dark); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+    .pref-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 0; border-bottom: 1px solid var(--border);
+    }
+    .pref-row:last-child { border-bottom: 0; }
+    .pref-row .ptitle { font-size: 13.5px; font-weight: 600; }
+    .pref-row .psub { font-size: 11.5px; color: var(--text-muted); }
+    .pref-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+    .readonly-box {
+      padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--bg-app); color: var(--text-muted); font-size: 13px; margin-bottom: 10px;
+    }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       height: 100%; height: 100dvh;
@@ -512,6 +572,7 @@
           <div id="myName" class="me-name"></div>
           <div id="changePhotoLink" class="me-sub">Profile photo</div>
         </div>
+        <button id="settingsBtn" class="settings-btn" type="button" title="Settings" aria-label="Settings">&#9881;</button>
         <button id="logoutBtn" class="btn-logout" type="button">Exit</button>
       </div>
     </aside>
@@ -550,6 +611,77 @@
         <button id="sendBtn" class="send-btn" type="submit" disabled>Send</button>
       </form>
     </main>
+  </div>
+
+  <!-- User Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-title">User Settings</div>
+      <div class="settings-tabs">
+        <button id="stTabProfile" class="active" type="button">Profile</button>
+        <button id="stTabSecurity" type="button">Security</button>
+        <button id="stTabPrefs" type="button">Preferences</button>
+      </div>
+      <div id="stBanner" class="banner hidden" style="margin-bottom:0;"></div>
+
+      <!-- Profile Pane -->
+      <div id="stPaneProfile">
+        <div class="profile-preview" style="padding:4px 0 8px;">
+          <div id="stAvatar" class="avatar lg" style="width:76px;height:76px;font-size:24px;"></div>
+          <div style="display:flex;gap:8px;">
+            <button id="stUploadPhotoBtn" class="btn-secondary" style="padding:6px 12px;font-size:12px;" type="button">Upload Photo</button>
+            <button id="stRemovePhotoBtn" class="btn-secondary" style="padding:6px 12px;font-size:12px;" type="button">Remove</button>
+          </div>
+        </div>
+        <label class="field-label" for="stDisplayName">Display Name</label>
+        <input id="stDisplayName" class="text-input" style="margin-bottom:10px;" type="text" maxlength="60" placeholder="Your display name" />
+        <label class="field-label">Email</label>
+        <div id="stEmail" class="readonly-box">—</div>
+        <label class="field-label">Chat Handle</label>
+        <div id="stUsername" class="readonly-box" style="margin-bottom:12px;">—</div>
+        <button id="stSaveProfileBtn" class="btn-primary" type="button">Save Profile</button>
+      </div>
+
+      <!-- Security Pane -->
+      <div id="stPaneSecurity" class="hidden">
+        <label class="field-label" for="stCurPass">Current Password</label>
+        <input id="stCurPass" class="text-input" style="margin-bottom:10px;" type="password" placeholder="Enter current password" autocomplete="current-password" />
+        <label class="field-label" for="stNewPass">New Password</label>
+        <input id="stNewPass" class="text-input" style="margin-bottom:10px;" type="password" placeholder="At least 6 characters" autocomplete="new-password" />
+        <label class="field-label" for="stConfirmPass">Confirm New Password</label>
+        <input id="stConfirmPass" class="text-input" style="margin-bottom:12px;" type="password" placeholder="Repeat new password" autocomplete="new-password" />
+        <button id="stChangePassBtn" class="btn-primary" type="button">Update Password</button>
+      </div>
+
+      <!-- Preferences Pane -->
+      <div id="stPanePrefs" class="hidden">
+        <label class="pref-row">
+          <div>
+            <div class="ptitle">Dark Mode</div>
+            <div class="psub">Switch between light and dark theme</div>
+          </div>
+          <input id="prefDarkMode" type="checkbox" />
+        </label>
+        <label class="pref-row">
+          <div>
+            <div class="ptitle">Notification Sound</div>
+            <div class="psub">Play a subtle chime for incoming messages</div>
+          </div>
+          <input id="prefSound" type="checkbox" />
+        </label>
+        <label class="pref-row">
+          <div>
+            <div class="ptitle">Read Receipts</div>
+            <div class="psub">Show others when you have read messages</div>
+          </div>
+          <input id="prefReadReceipts" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="modal-actions">
+        <button id="closeSettingsBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+    </div>
   </div>
 
   <!-- Profile Picture Modal -->
@@ -628,6 +760,41 @@
     let shareMsg = null;
     let lastTypingSent = false;
     let typingStopTimer = null;
+
+    // User preferences (persisted locally per browser)
+    const PREFS_KEY = 'java_chat_prefs';
+    const prefs = loadPrefs();
+    function loadPrefs() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+        return {
+          darkMode: Boolean(saved.darkMode),
+          sound: saved.sound !== false,
+          readReceipts: saved.readReceipts !== false
+        };
+      } catch (_) { return { darkMode: false, sound: true, readReceipts: true }; }
+    }
+    function savePrefs() {
+      try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {}
+      document.documentElement.setAttribute('data-theme', prefs.darkMode ? 'dark' : 'light');
+    }
+    savePrefs();
+
+    function playChime() {
+      if (!prefs.sound) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.09);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.24);
+      } catch (_) {}
+    }
 
     let mediaRecorder = null;
     let audioChunks = [];
@@ -866,6 +1033,13 @@
     function updateMyAvatar() {
       const me = users.get(currentUser);
       fillAvatar($('myAvatar'), currentUser, me ? me.avatar : '');
+      const stAv = $('stAvatar');
+      if (stAv) {
+        fillAvatar(stAv, currentUser, me ? me.avatar : '', 'lg');
+        stAv.style.width = '76px'; stAv.style.height = '76px'; stAv.style.fontSize = '24px';
+      }
+      const rmBtn = $('stRemovePhotoBtn');
+      if (rmBtn) rmBtn.classList.toggle('hidden', !me || !me.avatar);
     }
 
     function connectEvents() {
@@ -918,6 +1092,9 @@
             renderSidebar();
           } else if (evData.type === 'message') {
             upsertMessage(evData.message, true);
+            if (evData.message.from !== currentUser && (activeKey() !== evData.message.convKey || document.hidden)) {
+              playChime();
+            }
             // Clear typing indicator for sender immediately when their message arrives
             handleTypingEvent(evData.message.convKey, evData.message.from, false);
             // If user is actively looking at this conversation with tab visible, mark read immediately
@@ -983,6 +1160,7 @@
 
     // Read & Delivery Receipts
     function sendReadReceipt(type, target) {
+      if (!prefs.readReceipts) return;
       if (!currentUser || !type || !target) return;
       fetch('/api/read', {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -1629,6 +1807,98 @@
       handleSessionExpired();
     }
     $('logoutBtn').onclick = doLogout;
+
+    // User Settings modal
+    function showSettingsBanner(msg, ok) {
+      const b = $('stBanner');
+      b.textContent = msg; b.className = 'banner ' + (ok ? 'success' : 'error');
+      b.style.marginBottom = '0';
+    }
+    function switchSettingsTab(tab) {
+      $('stBanner').classList.add('hidden');
+      $('stTabProfile').classList.toggle('active', tab === 'profile');
+      $('stTabSecurity').classList.toggle('active', tab === 'security');
+      $('stTabPrefs').classList.toggle('active', tab === 'prefs');
+      $('stPaneProfile').classList.toggle('hidden', tab !== 'profile');
+      $('stPaneSecurity').classList.toggle('hidden', tab !== 'security');
+      $('stPanePrefs').classList.toggle('hidden', tab !== 'prefs');
+    }
+    $('stTabProfile').onclick = () => switchSettingsTab('profile');
+    $('stTabSecurity').onclick = () => switchSettingsTab('security');
+    $('stTabPrefs').onclick = () => switchSettingsTab('prefs');
+
+    $('settingsBtn').onclick = () => {
+      updateMyAvatar();
+      $('stDisplayName').value = currentDisplayName || currentUser || '';
+      $('stEmail').textContent = currentEmail || '(Legacy username account)';
+      $('stUsername').textContent = currentUser || '';
+      $('stCurPass').value = ''; $('stNewPass').value = ''; $('stConfirmPass').value = '';
+      $('prefDarkMode').checked = prefs.darkMode;
+      $('prefSound').checked = prefs.sound;
+      $('prefReadReceipts').checked = prefs.readReceipts;
+      switchSettingsTab('profile');
+      $('settingsModal').classList.remove('hidden');
+      closeDrawer();
+    };
+    $('closeSettingsBtn').onclick = () => $('settingsModal').classList.add('hidden');
+    $('stUploadPhotoBtn').onclick = () => $('avatarInput').click();
+    $('stRemovePhotoBtn').onclick = async () => {
+      try {
+        const res = await fetch('/api/avatar', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ avatar: '' })
+        });
+        if (res.status === 401) { handleSessionExpired(); return; }
+        const data = await res.json();
+        if (data.ok) showSettingsBanner('Profile photo removed.', true);
+      } catch (_) { showSettingsBanner('Connection error.', false); }
+    };
+
+    $('stSaveProfileBtn').onclick = async () => {
+      const displayName = $('stDisplayName').value.trim();
+      if (displayName.length < 2) { showSettingsBanner('Display name must be at least 2 characters.', false); return; }
+      try {
+        const res = await fetch('/api/settings/profile', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ displayName })
+        });
+        if (res.status === 401) { handleSessionExpired(); return; }
+        const data = await res.json();
+        if (!data.ok) { showSettingsBanner(data.message || 'Could not update profile.', false); return; }
+        currentDisplayName = data.displayName;
+        $('myName').textContent = currentDisplayName;
+        document.title = 'Java Chat — ' + currentDisplayName;
+        showSettingsBanner('Profile updated.', true);
+      } catch (_) { showSettingsBanner('Connection error.', false); }
+    };
+
+    $('stChangePassBtn').onclick = async () => {
+      const currentPassword = $('stCurPass').value;
+      const newPassword = $('stNewPass').value;
+      const confirmPassword = $('stConfirmPass').value;
+      if (!currentPassword) { showSettingsBanner('Enter your current password.', false); return; }
+      if (newPassword.length < 6) { showSettingsBanner('New password must be at least 6 characters.', false); return; }
+      if (newPassword !== confirmPassword) { showSettingsBanner('New passwords do not match.', false); return; }
+      try {
+        const res = await fetch('/api/settings/password', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ currentPassword, newPassword })
+        });
+        if (res.status === 401) {
+          const data = await res.json();
+          showSettingsBanner(data.message || 'Current password is incorrect.', false);
+          return;
+        }
+        const data = await res.json();
+        if (!data.ok) { showSettingsBanner(data.message || 'Could not update password.', false); return; }
+        $('stCurPass').value = ''; $('stNewPass').value = ''; $('stConfirmPass').value = '';
+        showSettingsBanner('Password updated successfully.', true);
+      } catch (_) { showSettingsBanner('Connection error.', false); }
+    };
+
+    $('prefDarkMode').onchange = e => { prefs.darkMode = e.target.checked; savePrefs(); };
+    $('prefSound').onchange = e => { prefs.sound = e.target.checked; savePrefs(); if (prefs.sound) playChime(); };
+    $('prefReadReceipts').onchange = e => { prefs.readReceipts = e.target.checked; savePrefs(); };
 
     // Close drawer helpers
     function openDrawer() { $('sidebar').classList.add('open'); $('backdrop').classList.add('open'); }

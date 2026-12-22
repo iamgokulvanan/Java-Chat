@@ -137,6 +137,35 @@ public class UserDAO {
         return null;
     }
 
+    public boolean updateDisplayName(String username, String displayName) throws SQLException {
+        String sql = "UPDATE users SET display_name = ? WHERE username = ?";
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, displayName.trim());
+            ps.setString(2, username);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    public boolean changePassword(String username, String currentPassword, String newPassword) throws SQLException {
+        String selectSql = "SELECT password_hash FROM users WHERE username = ?";
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(selectSql)) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return false;
+                if (!PasswordUtil.verify(currentPassword, rs.getString("password_hash"))) {
+                    return false;
+                }
+            }
+            try (PreparedStatement upd = c.prepareStatement("UPDATE users SET password_hash = ? WHERE username = ?")) {
+                upd.setString(1, PasswordUtil.hash(newPassword));
+                upd.setString(2, username);
+                return upd.executeUpdate() > 0;
+            }
+        }
+    }
+
     public boolean updateAvatar(String username, String avatarDataUrl) throws SQLException {
         String sql = "UPDATE users SET avatar_data = ? WHERE username = ?";
         try (Connection c = Database.getInstance().getConnection();

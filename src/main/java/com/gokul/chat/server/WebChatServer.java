@@ -84,6 +84,8 @@ public final class WebChatServer {
         server.createContext("/api/groups", this::handleGroups);
         server.createContext("/api/groups/delete", this::handleDeleteGroup);
         server.createContext("/api/avatar", this::handleAvatar);
+        server.createContext("/api/settings/profile", this::handleUpdateProfile);
+        server.createContext("/api/settings/password", this::handleChangePassword);
         server.start();
 
         heartbeatExec.scheduleAtFixedRate(this::sendHeartbeats, 15, 15, TimeUnit.SECONDS);
@@ -565,6 +567,63 @@ public final class WebChatServer {
         } catch (Exception e) {
             logger.error("Avatar update error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not update profile picture.\"}");
+        }
+    }
+
+    private void handleUpdateProfile(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            Map<String, Object> body = parseJson(readBody(ex));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
+            if (session == null) {
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
+                return;
+            }
+            String displayName = safeTrim(str(body, "displayName"));
+            if (displayName.length() < 2 || displayName.length() > 60) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Display name must be 2–60 characters.\"}");
+                return;
+            }
+            userDAO.updateDisplayName(session.username(), displayName);
+            UserAccount account = userDAO.findAccountByUsername(session.username());
+            sendJson(ex, 200, "{\"ok\":true,\"displayName\":" + jsonStr(account != null ? account.displayName() : displayName)
+                    + ",\"email\":" + jsonStr(account != null ? account.email() : "")
+                    + ",\"username\":" + jsonStr(session.username()) + "}");
+        } catch (Exception e) {
+            logger.error("Profile update error", e);
+            sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not update profile.\"}");
+        }
+    }
+
+    private void handleChangePassword(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            Map<String, Object> body = parseJson(readBody(ex));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
+            if (session == null) {
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
+                return;
+            }
+            String currentPassword = str(body, "currentPassword");
+            String newPassword = str(body, "newPassword");
+            if (currentPassword.isEmpty()) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Enter your current password.\"}");
+                return;
+            }
+            if (newPassword.length() < 6) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"New password must be at least 6 characters.\"}");
+                return;
+            }
+            boolean changed = userDAO.changePassword(session.username(), currentPassword, newPassword);
+            if (!changed) {
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Current password is incorrect.\"}");
+                return;
+            }
+            logger.info("{} changed password", session.username());
+            sendJson(ex, 200, "{\"ok\":true,\"message\":\"Password updated successfully.\"}");
+        } catch (Exception e) {
+            logger.error("Password change error", e);
+            sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not change password.\"}");
         }
     }
 
