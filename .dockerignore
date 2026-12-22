@@ -1,0 +1,7 @@
+target/
+data/
+logs/
+.git/
+*.log
+README.md
+database/

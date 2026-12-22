@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: java-chat-application
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ENABLE_TCP
+        value: "false"
+      - key: JAVA_TOOL_OPTIONS
+        value: "-Xmx256m"
