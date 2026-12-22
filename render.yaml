@@ -9,4 +9,4 @@ services:
       - key: ENABLE_TCP
         value: "false"
       - key: JAVA_TOOL_OPTIONS
-        value: "-Xmx256m"
+        value: "-Xmx320m"

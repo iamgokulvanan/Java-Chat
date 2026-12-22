@@ -344,6 +344,75 @@
     .bubble audio { display: block; height: 34px; max-width: 240px; min-width: 190px; border-radius: 8px; }
     .voice-label { font-size: 11px; font-weight: 600; margin-bottom: 5px; opacity: 0.92; display: flex; align-items: center; gap: 4px; }
 
+    /* Media & document bubbles */
+    .media-img {
+      display: block; max-width: min(270px, 68vw); max-height: 300px;
+      border-radius: 10px; object-fit: cover; cursor: zoom-in; background: rgba(0,0,0,0.06);
+    }
+    .media-video {
+      display: block; max-width: min(290px, 70vw); max-height: 280px;
+      border-radius: 10px; background: #000;
+    }
+    .file-card {
+      display: flex; align-items: center; gap: 10px; min-width: 210px; max-width: 290px;
+      padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.22);
+    }
+    .msg-row.other .file-card { background: var(--bg-app); border-color: var(--border); }
+    .file-badge {
+      width: 40px; height: 40px; border-radius: 9px; flex-shrink: 0;
+      display: grid; place-items: center; font-size: 10px; font-weight: 800;
+      color: #fff; background: #0f172a; letter-spacing: 0.03em;
+    }
+    .file-badge.pdf { background: #dc2626; }
+    .file-badge.doc { background: #2563eb; }
+    .file-badge.xls { background: #16a34a; }
+    .file-badge.zip { background: #d97706; }
+    .file-meta { flex: 1; min-width: 0; }
+    .file-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-size { font-size: 11px; opacity: 0.8; margin-top: 2px; }
+    .file-dl {
+      border: 0; border-radius: 8px; padding: 6px 9px; font-size: 12px; font-weight: 700;
+      text-decoration: none; flex-shrink: 0; cursor: pointer;
+      background: rgba(255,255,255,0.24); color: #fff;
+    }
+    .msg-row.other .file-dl { background: var(--primary); color: #fff; }
+    .media-caption { font-size: 11px; opacity: 0.86; margin-top: 4px; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Attach popover menu */
+    .attach-menu {
+      position: absolute; bottom: 72px; left: 56px; z-index: 42;
+      background: #fff; border: 1px solid var(--border); border-radius: 13px;
+      box-shadow: 0 12px 30px rgba(15,23,42,0.18); padding: 6px;
+      display: flex; flex-direction: column; gap: 2px; min-width: 175px;
+    }
+    .attach-menu button {
+      border: 0; background: transparent; text-align: left; padding: 10px 12px;
+      border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--text-dark);
+      cursor: pointer; display: flex; align-items: center; gap: 9px;
+    }
+    .attach-menu button:hover { background: var(--bg-app); }
+
+    /* Drag-over overlay */
+    .messages.drag-over { outline: 2.5px dashed var(--primary); outline-offset: -8px; }
+
+    /* Fullscreen image lightbox */
+    .lightbox {
+      position: fixed; inset: 0; z-index: 95; background: rgba(2,6,23,0.9);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 18px; gap: 12px;
+    }
+    .lightbox img { max-width: 94vw; max-height: 78dvh; border-radius: 10px; object-fit: contain; }
+    .lightbox-bar { display: flex; align-items: center; gap: 12px; color: #fff; font-size: 13px; }
+    .lightbox-bar a, .lightbox-bar button {
+      border: 1px solid rgba(255,255,255,0.3); background: rgba(255,255,255,0.12);
+      color: #fff; padding: 7px 14px; border-radius: 8px; text-decoration: none;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    :root[data-theme="dark"] .attach-menu { background: #1e293b; border-color: #334155; }
+    :root[data-theme="dark"] .attach-menu button { color: #f1f5f9; }
+    :root[data-theme="dark"] .attach-menu button:hover { background: #334155; }
+
     /* Animated typing indicator bubble */
     .typing-bubble {
       align-self: flex-start; display: inline-flex; align-items: center; gap: 8px;
@@ -598,9 +667,18 @@
       </div>
 
       <div id="emojiPicker" class="emoji-picker hidden"></div>
+      <div id="attachMenu" class="attach-menu hidden">
+        <button id="attachImgBtn" type="button">&#128444;&#65039;  Photo / Image</button>
+        <button id="attachVidBtn" type="button">&#127916;  Video (max 8 MB)</button>
+        <button id="attachDocBtn" type="button">&#128196;  Document (max 8 MB)</button>
+      </div>
+      <input id="imgFileInput" type="file" accept="image/*" class="hidden" />
+      <input id="vidFileInput" type="file" accept="video/*" class="hidden" />
+      <input id="docFileInput" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.md,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.*,text/*,application/zip" class="hidden" />
 
       <form id="composerForm" class="composer">
         <button id="emojiBtn" class="icon-btn" type="button" title="Emoji">&#128522;</button>
+        <button id="attachBtn" class="icon-btn" type="button" title="Attach image, video, or document" disabled>&#128206;</button>
         <input id="msgInput" type="text" placeholder="Select a person or group..." autocomplete="off" disabled />
         <div id="recBar" class="rec-bar hidden">
           <span class="rec-dot"></span>
@@ -727,6 +805,16 @@
         <button id="copyShareBtn" class="btn-secondary" type="button">Copy Text</button>
         <button id="cancelShareBtn" class="btn-secondary" type="button">Close</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="lightbox hidden">
+    <img id="lightboxImg" src="" alt="Preview" />
+    <div class="lightbox-bar">
+      <span id="lightboxName"></span>
+      <a id="lightboxDownload" download="image.jpg">Download</a>
+      <button id="lightboxClose" type="button">Close</button>
     </div>
   </div>
 
@@ -906,7 +994,150 @@
     $('emojiBtn').onclick = e => { e.stopPropagation(); if (activeType) $('emojiPicker').classList.toggle('hidden'); };
     document.addEventListener('click', e => {
       if (!e.target.closest('#emojiPicker') && !e.target.closest('#emojiBtn')) $('emojiPicker').classList.add('hidden');
+      if (!e.target.closest('#attachMenu') && !e.target.closest('#attachBtn')) $('attachMenu').classList.add('hidden');
       if (!e.target.closest('#msgMenu') && !e.target.closest('.msg-more-btn')) closeMsgMenu();
+    });
+
+    // Attachment helpers (Images, Videos, Documents)
+    function parseMedia(msg) {
+      if (!msg || !msg.text) return { name: 'file', size: 0, data: '' };
+      if (msg.text.startsWith('{')) {
+        try {
+          const obj = JSON.parse(msg.text);
+          return { name: obj.name || 'file', size: obj.size || 0, data: obj.data || '' };
+        } catch (_) {}
+      }
+      return { name: msg.kind === 'image' ? 'image.jpg' : msg.kind === 'video' ? 'video.mp4' : 'file', size: 0, data: msg.text };
+    }
+    function formatBytes(bytes) {
+      if (!bytes || bytes <= 0) return '';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+    function fileExtBadge(name) {
+      const ext = (name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+      let cls = '';
+      if (ext === 'PDF') cls = 'pdf';
+      else if (ext === 'DOC' || ext === 'DOCX' || ext === 'TXT' || ext === 'MD') cls = 'doc';
+      else if (ext === 'XLS' || ext === 'XLSX' || ext === 'CSV') cls = 'xls';
+      else if (ext === 'ZIP' || ext === 'RAR' || ext === '7Z') cls = 'zip';
+      return { ext, cls };
+    }
+    function downloadDataUrl(dataUrl, filename) {
+      const a = document.createElement('a');
+      a.href = dataUrl; a.download = filename || 'download';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    }
+    function openLightbox(dataUrl, name) {
+      $('lightboxImg').src = dataUrl;
+      $('lightboxName').textContent = name || '';
+      $('lightboxDownload').href = dataUrl;
+      $('lightboxDownload').download = name || 'image.jpg';
+      $('lightbox').classList.remove('hidden');
+    }
+    $('lightboxClose').onclick = () => $('lightbox').classList.add('hidden');
+    $('lightbox').onclick = e => { if (e.target.id === 'lightbox') $('lightbox').classList.add('hidden'); };
+
+    $('attachBtn').onclick = e => {
+      e.stopPropagation();
+      if (!activeType || !activeTarget) return;
+      $('emojiPicker').classList.add('hidden');
+      $('attachMenu').classList.toggle('hidden');
+    };
+    $('attachImgBtn').onclick = () => { $('attachMenu').classList.add('hidden'); $('imgFileInput').click(); };
+    $('attachVidBtn').onclick = () => { $('attachMenu').classList.add('hidden'); $('vidFileInput').click(); };
+    $('attachDocBtn').onclick = () => { $('attachMenu').classList.add('hidden'); $('docFileInput').click(); };
+
+    $('imgFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendImageFile(f); };
+    $('vidFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendRawAttachment(f, 'video', 8 * 1024 * 1024); };
+    $('docFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendRawAttachment(f, 'file', 8 * 1024 * 1024); };
+
+    function sendImageFile(file) {
+      if (!activeType || !activeTarget) return;
+      if (file.size > 12 * 1024 * 1024) { toast('Image is too large (max 12 MB)'); return; }
+      toast('Sending image...');
+      // Keep GIFs intact if small; compress/resize large photos on canvas for fast mobile delivery.
+      if (file.type === 'image/gif' && file.size <= 3.5 * 1024 * 1024) {
+        sendRawAttachment(file, 'image', 4 * 1024 * 1024);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const img = new Image();
+        img.onload = async () => {
+          const maxDim = 1440;
+          let w = img.width, h = img.height;
+          if (w > maxDim || h > maxDim) {
+            const scale = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * scale); h = Math.round(h * scale);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+          const payload = JSON.stringify({ name: file.name || 'photo.jpg', size: Math.round(dataUrl.length * 0.75), data: dataUrl });
+          await postAttachment('image', payload);
+        };
+        img.onerror = () => sendRawAttachment(file, 'image', 4 * 1024 * 1024);
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function sendRawAttachment(file, kind, maxBytes) {
+      if (!activeType || !activeTarget) return;
+      if (file.size > maxBytes) {
+        toast(`File too large (max ${Math.round(maxBytes / (1024 * 1024))} MB)`);
+        return;
+      }
+      toast(kind === 'video' ? 'Uploading video...' : kind === 'image' ? 'Sending image...' : 'Sending document...');
+      const reader = new FileReader();
+      reader.onload = async ev => {
+        const payload = JSON.stringify({ name: file.name || kind, size: file.size, data: ev.target.result });
+        await postAttachment(kind, payload);
+      };
+      reader.onerror = () => toast('Could not read file');
+      reader.readAsDataURL(file);
+    }
+
+    async function postAttachment(kind, payload) {
+      try {
+        const res = await fetch('/api/send', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: activeType, to: activeTarget, kind, text: payload })
+        });
+        if (res.status === 401) { handleSessionExpired(); return; }
+        const data = await res.json();
+        if (data.ok) upsertMessage(data.message, true);
+        else toast(data.message || 'Upload failed');
+      } catch (_) { toast('Upload failed — check file size or connection'); }
+    }
+
+    // Drag & drop files onto message list + paste screenshot support
+    const msgBox = $('messages');
+    msgBox.addEventListener('dragover', e => {
+      if (activeType && activeTarget) { e.preventDefault(); msgBox.classList.add('drag-over'); }
+    });
+    msgBox.addEventListener('dragleave', () => msgBox.classList.remove('drag-over'));
+    msgBox.addEventListener('drop', e => {
+      e.preventDefault(); msgBox.classList.remove('drag-over');
+      if (!activeType || !activeTarget) return;
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      if (f.type.startsWith('image/')) sendImageFile(f);
+      else if (f.type.startsWith('video/')) sendRawAttachment(f, 'video', 8 * 1024 * 1024);
+      else sendRawAttachment(f, 'file', 8 * 1024 * 1024);
+    });
+    $('msgInput').addEventListener('paste', e => {
+      const items = e.clipboardData?.items;
+      if (!items || !activeType || !activeTarget) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) { e.preventDefault(); sendImageFile(f); break; }
+        }
+      }
     });
 
     // Auth (Login default, Signup with Name + Email + Password -> auto-login)
@@ -1231,6 +1462,7 @@
     function updateComposerState() {
       const enabled = Boolean(activeType && activeTarget);
       $('msgInput').disabled = !enabled;
+      $('attachBtn').disabled = !enabled;
       $('micBtn').disabled = !enabled;
       $('sendBtn').disabled = !enabled;
       if (!enabled) $('msgInput').placeholder = 'Select a person or create a group...';
@@ -1421,6 +1653,35 @@
             const vl = document.createElement('div'); vl.className = 'voice-label'; vl.textContent = '🎤 Voice message';
             const audio = document.createElement('audio'); audio.controls = true; audio.preload = 'metadata'; audio.src = m.text;
             bubble.appendChild(vl); bubble.appendChild(audio);
+          } else if (m.kind === 'image') {
+            const media = parseMedia(m);
+            const img = document.createElement('img');
+            img.className = 'media-img'; img.src = media.data; img.alt = media.name; img.loading = 'lazy';
+            img.onclick = () => openLightbox(media.data, media.name);
+            bubble.appendChild(img);
+          } else if (m.kind === 'video') {
+            const media = parseMedia(m);
+            const vid = document.createElement('video');
+            vid.className = 'media-video'; vid.src = media.data; vid.controls = true; vid.playsInline = true; vid.preload = 'metadata';
+            bubble.appendChild(vid);
+            if (media.name) {
+              const cap = document.createElement('div'); cap.className = 'media-caption';
+              cap.textContent = '🎬 ' + media.name + (media.size ? ' • ' + formatBytes(media.size) : '');
+              bubble.appendChild(cap);
+            }
+          } else if (m.kind === 'file') {
+            const media = parseMedia(m);
+            const { ext, cls } = fileExtBadge(media.name);
+            const card = document.createElement('div'); card.className = 'file-card';
+            const badge = document.createElement('div'); badge.className = 'file-badge ' + cls; badge.textContent = ext;
+            const fm = document.createElement('div'); fm.className = 'file-meta';
+            const fn = document.createElement('div'); fn.className = 'file-name'; fn.textContent = media.name; fn.title = media.name;
+            const fs = document.createElement('div'); fs.className = 'file-size'; fs.textContent = formatBytes(media.size) || 'Document';
+            fm.appendChild(fn); fm.appendChild(fs);
+            const dl = document.createElement('a'); dl.className = 'file-dl'; dl.href = media.data; dl.download = media.name; dl.textContent = '⬇';
+            dl.title = 'Download ' + media.name;
+            card.appendChild(badge); card.appendChild(fm); card.appendChild(dl);
+            bubble.appendChild(card);
           } else {
             bubble.textContent = m.text;
           }
@@ -1480,6 +1741,10 @@
       row.classList.add('menu-open'); menu._row = row;
       const isSelf = msg.from === currentUser;
       if (msg.kind === 'text') menu.appendChild(menuItem('📋  Copy', () => copyText(msg.text)));
+      if (msg.kind === 'image' || msg.kind === 'video' || msg.kind === 'file') {
+        const media = parseMedia(msg);
+        menu.appendChild(menuItem('⬇️  Download', () => downloadDataUrl(media.data, media.name)));
+      }
       menu.appendChild(menuItem('↗️  Share / Forward', () => shareMessage(msg)));
       if (isSelf && msg.kind === 'text') menu.appendChild(menuItem('✏️  Edit', () => startEdit(msg)));
       if (isSelf) menu.appendChild(menuItem('🗑️  Delete', () => deleteMessage(msg), true));
@@ -1545,7 +1810,11 @@
 
     function shareMessage(msg) {
       shareMsg = msg;
-      $('sharePreview').textContent = msg.kind === 'voice' ? '🎤 Voice message' : msg.text;
+      if (msg.kind === 'voice') $('sharePreview').textContent = '🎤 Voice message';
+      else if (msg.kind === 'image') $('sharePreview').textContent = '🖼️ ' + parseMedia(msg).name;
+      else if (msg.kind === 'video') $('sharePreview').textContent = '🎬 ' + parseMedia(msg).name;
+      else if (msg.kind === 'file') $('sharePreview').textContent = '📄 ' + parseMedia(msg).name;
+      else $('sharePreview').textContent = msg.text;
       $('copyShareBtn').classList.toggle('hidden', msg.kind !== 'text');
       const list = $('shareTargetList'); list.innerHTML = '';
 

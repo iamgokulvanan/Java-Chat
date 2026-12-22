@@ -30,9 +30,11 @@ public final class WebChatServer {
     private static final String SESSION_COOKIE = "chat_session";
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
-    private static final int MAX_BODY_BYTES = 3 * 1024 * 1024;
+    private static final int MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB for up to ~8 MB video/docs (Base64)
     private static final int MAX_AVATAR_LEN = 350_000;
     private static final int MAX_VOICE_LEN = 2_400_000;
+    private static final int MAX_IMAGE_LEN = 6_000_000;
+    private static final int MAX_MEDIA_LEN = 11_500_000;
 
     private final ChatHub hub;
     private final UserDAO userDAO = new UserDAO();
@@ -384,6 +386,21 @@ public final class WebChatServer {
             if ("voice".equals(kind)) {
                 if (content == null || !content.startsWith("data:audio/") || content.length() > MAX_VOICE_LEN) {
                     sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid or oversized voice message.\"}");
+                    return;
+                }
+            } else if ("image".equals(kind)) {
+                if (!isValidAttachment(content, "data:image/", MAX_IMAGE_LEN)) {
+                    sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid or oversized image (max ~4 MB).\"}");
+                    return;
+                }
+            } else if ("video".equals(kind)) {
+                if (!isValidAttachment(content, "data:video/", MAX_MEDIA_LEN)) {
+                    sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid or oversized video (max 8 MB).\"}");
+                    return;
+                }
+            } else if ("file".equals(kind)) {
+                if (!isValidAttachment(content, "data:", MAX_MEDIA_LEN)) {
+                    sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid or oversized document (max 8 MB).\"}");
                     return;
                 }
             } else {
@@ -761,6 +778,17 @@ public final class WebChatServer {
             }
         }
         return null;
+    }
+
+    private static boolean isValidAttachment(String content, String requiredDataPrefix, int maxLen) {
+        if (content == null || content.isBlank() || content.length() > maxLen) return false;
+        if (content.startsWith(requiredDataPrefix)) return true;
+        if (content.startsWith("{")) {
+            Map<String, Object> env = parseJson(content);
+            String data = str(env, "data");
+            return data.startsWith(requiredDataPrefix);
+        }
+        return false;
     }
 
     private static String safeTrim(String s) { return s == null ? "" : s.trim(); }

@@ -35,7 +35,13 @@ public class ClientHandler implements Runnable, ChatSession {
 
     @Override
     public void sendMessage(ChatMessage msg) {
-        String text = "voice".equals(msg.kind()) ? "[Voice message — open web app to play]" : msg.content();
+        String text = switch (msg.kind()) {
+            case "voice" -> "[Voice message — open web app to play]";
+            case "image" -> "[Image — open web app to view]";
+            case "video" -> "[Video — open web app to play]";
+            case "file" -> "[Document — open web app to download]";
+            default -> msg.content();
+        };
         if ("dm".equals(msg.convType())) {
             send("DM|" + msg.sender() + "|" + msg.recipient() + "|" + Protocol.encode(text));
         } else {
