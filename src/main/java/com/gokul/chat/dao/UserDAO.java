@@ -7,22 +7,119 @@ import com.gokul.chat.util.PasswordUtil;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class UserDAO {
     public record UserProfile(String username, String avatar, long lastSeen) {}
+    public record UserAccount(long id, String username, String displayName, String email) {}
 
     public boolean register(String username, String password) throws SQLException {
-        String sql = "INSERT INTO users(username, password_hash, last_seen) VALUES (?, ?, ?)";
+        String sql = "INSERT INTO users(username, display_name, password_hash, last_seen) VALUES (?, ?, ?, ?)";
         try (Connection c = Database.getInstance().getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, username);
-            ps.setString(2, PasswordUtil.hash(password));
-            ps.setLong(3, System.currentTimeMillis());
+            ps.setString(2, username);
+            ps.setString(3, PasswordUtil.hash(password));
+            ps.setLong(4, System.currentTimeMillis());
             ps.executeUpdate();
             return true;
         } catch (SQLIntegrityConstraintViolationException e) {
             return false;
         }
+    }
+
+    public boolean emailExists(String email) throws SQLException {
+        String normalized = normalizeEmail(email);
+        String sql = "SELECT 1 FROM users WHERE LOWER(email) = ?";
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, normalized);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /** Registers a new account with name, email, and securely hashed password. Returns null if email already exists. */
+    public UserAccount registerWithEmail(String name, String email, String password) throws SQLException {
+        String cleanName = name.trim();
+        String normalizedEmail = normalizeEmail(email);
+        if (emailExists(normalizedEmail)) return null;
+
+        String passwordHash = PasswordUtil.hash(password);
+        long now = System.currentTimeMillis();
+
+        try (Connection c = Database.getInstance().getConnection()) {
+            String username = generateUniqueUsername(c, cleanName, normalizedEmail);
+            String sql = "INSERT INTO users(username, display_name, email, password_hash, last_seen) VALUES (?, ?, ?, ?, ?)";
+            try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, username);
+                ps.setString(2, cleanName);
+                ps.setString(3, normalizedEmail);
+                ps.setString(4, passwordHash);
+                ps.setLong(5, now);
+                ps.executeUpdate();
+                long id = 0;
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    if (keys.next()) id = keys.getLong(1);
+                }
+                return new UserAccount(id, username, cleanName, normalizedEmail);
+            } catch (SQLIntegrityConstraintViolationException e) {
+                return null;
+            }
+        }
+    }
+
+    /** Authenticates by email (primary) or legacy username so pre-existing accounts stay accessible. */
+    public UserAccount authenticateByEmailOrUsername(String identifier, String password) throws SQLException {
+        String clean = identifier.trim();
+        String lower = clean.toLowerCase(Locale.ROOT);
+        String sql = """
+                SELECT id, username, COALESCE(display_name, username) AS display_name,
+                       COALESCE(email, '') AS email, password_hash
+                FROM users
+                WHERE LOWER(email) = ? OR username = ?
+                LIMIT 1
+                """;
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, lower);
+            ps.setString(2, clean);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next() && PasswordUtil.verify(password, rs.getString("password_hash"))) {
+                    return new UserAccount(
+                            rs.getLong("id"),
+                            rs.getString("username"),
+                            rs.getString("display_name"),
+                            rs.getString("email")
+                    );
+                }
+            }
+        }
+        return null;
+    }
+
+    public UserAccount findAccountByUsername(String username) throws SQLException {
+        String sql = """
+                SELECT id, username, COALESCE(display_name, username) AS display_name,
+                       COALESCE(email, '') AS email
+                FROM users WHERE username = ?
+                """;
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new UserAccount(
+                            rs.getLong("id"),
+                            rs.getString("username"),
+                            rs.getString("display_name"),
+                            rs.getString("email")
+                    );
+                }
+            }
+        }
+        return null;
     }
 
     public User authenticate(String username, String password) throws SQLException {
@@ -80,5 +177,36 @@ public class UserDAO {
             }
         }
         return list;
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String generateUniqueUsername(Connection c, String name, String email) throws SQLException {
+        String base = name.replaceAll("[^A-Za-z0-9_]+", "_").replaceAll("^_+|_+$", "");
+        if (base.length() < 3) {
+            int at = email.indexOf('@');
+            String prefix = at > 0 ? email.substring(0, at) : "user";
+            base = prefix.replaceAll("[^A-Za-z0-9_]+", "_").replaceAll("^_+|_+$", "");
+        }
+        if (base.length() < 3) base = "user";
+        if (base.length() > 32) base = base.substring(0, 32);
+
+        String candidate = base;
+        int suffix = 2;
+        while (usernameExists(c, candidate)) {
+            candidate = base + suffix++;
+        }
+        return candidate;
+    }
+
+    private static boolean usernameExists(Connection c, String username) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM users WHERE username = ?")) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
     }
 }

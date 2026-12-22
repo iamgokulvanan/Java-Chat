@@ -4,7 +4,10 @@ import com.gokul.chat.dao.GroupDAO;
 import com.gokul.chat.dao.GroupDAO.GroupInfo;
 import com.gokul.chat.dao.MessageDAO;
 import com.gokul.chat.dao.MessageDAO.ChatMessage;
+import com.gokul.chat.dao.SessionDAO;
+import com.gokul.chat.dao.SessionDAO.SessionInfo;
 import com.gokul.chat.dao.UserDAO;
+import com.gokul.chat.dao.UserDAO.UserAccount;
 import com.gokul.chat.dao.UserDAO.UserProfile;
 import com.gokul.chat.util.Log;
 import com.sun.net.httpserver.Headers;
@@ -16,22 +19,28 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 
-/** Built-in HTTP + SSE server supporting text, voice, emojis, avatars, edit/delete, DMs, and user-created groups. */
+/** Built-in HTTP + SSE server with persistent DB-backed sessions, HttpOnly cookies, and real-time chat APIs. */
 public final class WebChatServer {
     private static final Logger logger = Log.get(WebChatServer.class);
-    private static final int MAX_BODY_BYTES = 3 * 1024 * 1024; // 3 MB limit for voice notes / avatars
+    private static final String SESSION_COOKIE = "chat_session";
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+    private static final int MAX_BODY_BYTES = 3 * 1024 * 1024;
     private static final int MAX_AVATAR_LEN = 350_000;
     private static final int MAX_VOICE_LEN = 2_400_000;
 
     private final ChatHub hub;
     private final UserDAO userDAO = new UserDAO();
+    private final SessionDAO sessionDAO = new SessionDAO();
     private final GroupDAO groupDAO = new GroupDAO();
     private final MessageDAO messageDAO = new MessageDAO();
     private final int port;
-    private final Map<String, WebSession> tokens = new ConcurrentHashMap<>();
+    private final Map<String, Set<WebSession>> activeSseByToken = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeatExec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "web-sse-heartbeat");
         t.setDaemon(true);
@@ -45,6 +54,13 @@ public final class WebChatServer {
     }
 
     public void start() throws IOException {
+        try {
+            int purged = sessionDAO.purgeExpired();
+            if (purged > 0) logger.info("Purged {} expired session(s)", purged);
+        } catch (SQLException e) {
+            logger.warn("Could not purge expired sessions on startup", e);
+        }
+
         server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
         server.setExecutor(Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "web-http-worker");
@@ -55,6 +71,8 @@ public final class WebChatServer {
         server.createContext("/health", this::handleHealth);
         server.createContext("/api/register", this::handleRegister);
         server.createContext("/api/login", this::handleLogin);
+        server.createContext("/api/me", this::handleMe);
+        server.createContext("/api/logout", this::handleLogout);
         server.createContext("/api/bootstrap", this::handleBootstrap);
         server.createContext("/api/events", this::handleEvents);
         server.createContext("/api/messages", this::handleMessages);
@@ -66,10 +84,12 @@ public final class WebChatServer {
         server.createContext("/api/groups", this::handleGroups);
         server.createContext("/api/groups/delete", this::handleDeleteGroup);
         server.createContext("/api/avatar", this::handleAvatar);
-        server.createContext("/api/logout", this::handleLogout);
         server.start();
 
         heartbeatExec.scheduleAtFixedRate(this::sendHeartbeats, 15, 15, TimeUnit.SECONDS);
+        heartbeatExec.scheduleAtFixedRate(() -> {
+            try { sessionDAO.purgeExpired(); } catch (SQLException ignored) {}
+        }, 30, 30, TimeUnit.MINUTES);
         logger.info("Web chat server started at http://localhost:{}", port);
     }
 
@@ -113,19 +133,42 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            String username = safeTrim(str(body, "username"));
+            String name = safeTrim(str(body, "name"));
+            String email = safeTrim(str(body, "email")).toLowerCase(Locale.ROOT);
             String password = str(body, "password");
-            if (!username.matches("[A-Za-z0-9_]{3,40}") || password.length() < 6) {
-                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Use a username (3-40 letters, numbers or _) and password (at least 6 chars).\"}");
+
+            if (name.length() < 2 || name.length() > 60) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Please enter your name (2–60 characters).\"}");
                 return;
             }
-            boolean created = userDAO.register(username, password);
-            if (created) {
-                hub.notifyUserRegistered(username);
-                sendJson(ex, 200, "{\"ok\":true,\"message\":\"Registration successful. Please sign in.\"}");
-            } else {
-                sendJson(ex, 409, "{\"ok\":false,\"message\":\"That username is already taken.\"}");
+            if (!EMAIL_PATTERN.matcher(email).matches()) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Please enter a valid email address.\"}");
+                return;
             }
+            if (password.length() < 6) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Password must be at least 6 characters.\"}");
+                return;
+            }
+            if (userDAO.emailExists(email)) {
+                sendJson(ex, 409, "{\"ok\":false,\"message\":\"An account with this email already exists.\"}");
+                return;
+            }
+
+            UserAccount account = userDAO.registerWithEmail(name, email, password);
+            if (account == null) {
+                sendJson(ex, 409, "{\"ok\":false,\"message\":\"An account with this email already exists.\"}");
+                return;
+            }
+
+            hub.notifyUserRegistered(account.username());
+            SessionInfo session = sessionDAO.createSession(account.username());
+            setSessionCookie(ex, session.token(), SessionDAO.SESSION_DURATION_MS / 1000);
+            logger.info("Registered & auto-logged in {} ({})", account.username(), account.email());
+
+            sendJson(ex, 200, "{\"ok\":true,\"token\":" + jsonStr(session.token())
+                    + ",\"username\":" + jsonStr(account.username())
+                    + ",\"displayName\":" + jsonStr(account.displayName())
+                    + ",\"email\":" + jsonStr(account.email()) + "}");
         } catch (Exception e) {
             logger.error("Web register error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Server could not register account.\"}");
@@ -136,34 +179,93 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            String username = safeTrim(str(body, "username"));
+            String identifier = safeTrim(str(body, "email"));
+            if (identifier.isEmpty()) identifier = safeTrim(str(body, "username"));
             String password = str(body, "password");
-            if (userDAO.authenticate(username, password) == null) {
-                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid username or password.\"}");
+
+            if (identifier.isEmpty() || password.isEmpty()) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Please enter your email and password.\"}");
                 return;
             }
-            String token = UUID.randomUUID().toString();
-            tokens.put(token, new WebSession(token, username));
-            logger.info("{} logged in (web)", username);
-            sendJson(ex, 200, "{\"ok\":true,\"token\":" + jsonStr(token)
-                    + ",\"username\":" + jsonStr(username) + "}");
+
+            UserAccount account = userDAO.authenticateByEmailOrUsername(identifier, password);
+            if (account == null) {
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid email or password.\"}");
+                return;
+            }
+
+            SessionInfo session = sessionDAO.createSession(account.username());
+            setSessionCookie(ex, session.token(), SessionDAO.SESSION_DURATION_MS / 1000);
+            logger.info("{} logged in (web)", account.username());
+
+            sendJson(ex, 200, "{\"ok\":true,\"token\":" + jsonStr(session.token())
+                    + ",\"username\":" + jsonStr(account.username())
+                    + ",\"displayName\":" + jsonStr(account.displayName())
+                    + ",\"email\":" + jsonStr(account.email()) + "}");
         } catch (Exception e) {
             logger.error("Web login error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Server could not sign in.\"}");
         }
     }
 
+    /** Restores authenticated user from the persistent HttpOnly session cookie (or token). */
+    private void handleMe(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "GET")) return;
+        SessionInfo session = resolveSession(ex, null);
+        if (session == null) {
+            clearSessionCookie(ex);
+            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Not authenticated.\"}");
+            return;
+        }
+        try {
+            UserAccount account = userDAO.findAccountByUsername(session.username());
+            if (account == null) {
+                sessionDAO.deleteSession(session.token());
+                clearSessionCookie(ex);
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Account not found.\"}");
+                return;
+            }
+            sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(account.username())
+                    + ",\"displayName\":" + jsonStr(account.displayName())
+                    + ",\"email\":" + jsonStr(account.email()) + "}");
+        } catch (Exception e) {
+            logger.error("Session restore error", e);
+            sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not verify session.\"}");
+        }
+    }
+
+    private void handleLogout(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            String bodyText = readBody(ex);
+            Map<String, Object> body = bodyText.isBlank() ? Collections.emptyMap() : parseJson(bodyText);
+            String token = extractToken(ex, str(body, "token"));
+            if (token != null && !token.isBlank()) {
+                sessionDAO.deleteSession(token);
+                Set<WebSession> streams = activeSseByToken.remove(token);
+                if (streams != null) {
+                    for (WebSession ws : streams) {
+                        hub.leave(ws);
+                        ws.close();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        clearSessionCookie(ex);
+        sendJson(ex, 200, "{\"ok\":true}");
+    }
+
     private void handleBootstrap(HttpExchange ex) throws IOException {
         if (handlePreflight(ex, "GET")) return;
-        WebSession session = authQuery(ex);
+        SessionInfo session = resolveSession(ex, null);
         if (session == null) {
-            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid session.\"}");
+            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Authentication required.\"}");
             return;
         }
         try {
             Set<String> onlineSet = new HashSet<>(hub.getOnlineUsers());
             List<UserProfile> profiles = userDAO.listProfiles();
-            List<GroupInfo> groups = groupDAO.getGroupsForUser(session.username);
+            List<GroupInfo> groups = groupDAO.getGroupsForUser(session.username());
 
             StringBuilder usersJson = new StringBuilder("[");
             for (int i = 0; i < profiles.size(); i++) {
@@ -184,7 +286,7 @@ public final class WebChatServer {
             }
             groupsJson.append(']');
 
-            sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(session.username)
+            sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(session.username())
                     + ",\"users\":" + usersJson
                     + ",\"groups\":" + groupsJson + "}");
         } catch (Exception e) {
@@ -195,9 +297,9 @@ public final class WebChatServer {
 
     private void handleMessages(HttpExchange ex) throws IOException {
         if (handlePreflight(ex, "GET")) return;
-        WebSession session = authQuery(ex);
+        SessionInfo session = resolveSession(ex, null);
         if (session == null) {
-            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid session.\"}");
+            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Authentication required.\"}");
             return;
         }
         try {
@@ -207,13 +309,13 @@ public final class WebChatServer {
             String convKey;
             if ("group".equals(type)) {
                 long groupId = Long.parseLong(target);
-                if (!groupDAO.isMember(groupId, session.username)) {
+                if (!groupDAO.isMember(groupId, session.username())) {
                     sendJson(ex, 403, "{\"ok\":false,\"message\":\"You are not a member of this group.\"}");
                     return;
                 }
                 convKey = MessageDAO.groupKey(groupId);
             } else if ("dm".equals(type) && !target.isEmpty()) {
-                convKey = MessageDAO.dmKey(session.username, target);
+                convKey = MessageDAO.dmKey(session.username(), target);
             } else {
                 sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid conversation.\"}");
                 return;
@@ -234,8 +336,8 @@ public final class WebChatServer {
 
     private void handleEvents(HttpExchange ex) throws IOException {
         if (handlePreflight(ex, "GET")) return;
-        WebSession session = authQuery(ex);
-        if (session == null) {
+        SessionInfo info = resolveSession(ex, null);
+        if (info == null) {
             sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid or expired session.\"}");
             return;
         }
@@ -248,13 +350,16 @@ public final class WebChatServer {
         ex.sendResponseHeaders(200, 0);
 
         OutputStream out = ex.getResponseBody();
-        session.attachStream(out);
-        hub.join(session);
+        WebSession sse = new WebSession(info.token(), info.username());
+        sse.attachStream(out);
+        activeSseByToken.computeIfAbsent(info.token(), k -> ConcurrentHashMap.newKeySet()).add(sse);
+        hub.join(sse);
         try {
-            session.awaitClose();
+            sse.awaitClose();
         } finally {
-            hub.leave(session);
-            session.detachStream();
+            hub.leave(sse);
+            removeSse(info.token(), sse);
+            sse.detachStream();
             try { out.close(); } catch (IOException ignored) {}
         }
     }
@@ -263,7 +368,7 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
@@ -292,7 +397,7 @@ public final class WebChatServer {
             ChatMessage saved;
             if ("group".equals(type)) {
                 long groupId = Long.parseLong(to);
-                saved = hub.sendGroupMessage(session.username, groupId, kind, content);
+                saved = hub.sendGroupMessage(session.username(), groupId, kind, content);
                 if (saved == null) {
                     sendJson(ex, 403, "{\"ok\":false,\"message\":\"You are not a member of this group.\"}");
                     return;
@@ -302,7 +407,7 @@ public final class WebChatServer {
                     sendJson(ex, 400, "{\"ok\":false,\"message\":\"Select a person or group first.\"}");
                     return;
                 }
-                saved = hub.sendDirectMessage(session.username, to, kind, content);
+                saved = hub.sendDirectMessage(session.username(), to, kind, content);
             }
             sendJson(ex, 200, "{\"ok\":true,\"message\":" + messageJson(saved) + "}");
         } catch (Exception e) {
@@ -315,7 +420,7 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
@@ -327,7 +432,7 @@ public final class WebChatServer {
                 return;
             }
             if (text.length() > 4000) text = text.substring(0, 4000);
-            ChatMessage updated = hub.editMessage(session.username, id, text);
+            ChatMessage updated = hub.editMessage(session.username(), id, text);
             if (updated == null) {
                 sendJson(ex, 403, "{\"ok\":false,\"message\":\"Cannot edit this message.\"}");
                 return;
@@ -343,13 +448,13 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
             }
             String id = safeTrim(str(body, "id"));
-            ChatMessage updated = hub.deleteMessage(session.username, id);
+            ChatMessage updated = hub.deleteMessage(session.username(), id);
             if (updated == null) {
                 sendJson(ex, 403, "{\"ok\":false,\"message\":\"Cannot delete this message.\"}");
                 return;
@@ -365,12 +470,12 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) { sendJson(ex, 401, "{\"ok\":false}"); return; }
             String type = safeTrim(str(body, "type"));
             String to = safeTrim(str(body, "to"));
             boolean typing = "true".equalsIgnoreCase(str(body, "typing"));
-            hub.notifyTyping(session.username, type, to, typing);
+            hub.notifyTyping(session.username(), type, to, typing);
             sendJson(ex, 200, "{\"ok\":true}");
         } catch (Exception e) {
             sendJson(ex, 500, "{\"ok\":false}");
@@ -381,11 +486,11 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) { sendJson(ex, 401, "{\"ok\":false}"); return; }
             String type = safeTrim(str(body, "type"));
             String target = safeTrim(str(body, "target"));
-            int count = hub.markRead(session.username, type, target);
+            int count = hub.markRead(session.username(), type, target);
             sendJson(ex, 200, "{\"ok\":true,\"updated\":" + count + "}");
         } catch (Exception e) {
             sendJson(ex, 500, "{\"ok\":false}");
@@ -396,7 +501,7 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
@@ -407,7 +512,7 @@ public final class WebChatServer {
                 return;
             }
             List<String> members = strList(body, "members");
-            GroupInfo group = groupDAO.createGroup(name, session.username, members);
+            GroupInfo group = groupDAO.createGroup(name, session.username(), members);
             hub.notifyGroupCreated(group);
             sendJson(ex, 200, "{\"ok\":true,\"group\":" + groupJson(group) + "}");
         } catch (Exception e) {
@@ -420,14 +525,14 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
             }
             long groupId = Long.parseLong(safeTrim(str(body, "groupId")));
             List<String> former = groupDAO.getGroupMembers(groupId);
-            boolean deleted = groupDAO.deleteGroupIfCreator(groupId, session.username);
+            boolean deleted = groupDAO.deleteGroupIfCreator(groupId, session.username());
             if (!deleted) {
                 sendJson(ex, 403, "{\"ok\":false,\"message\":\"Only the group creator can delete this group.\"}");
                 return;
@@ -444,7 +549,7 @@ public final class WebChatServer {
         if (handlePreflight(ex, "POST")) return;
         try {
             Map<String, Object> body = parseJson(readBody(ex));
-            WebSession session = authToken(str(body, "token"));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
             if (session == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
                 return;
@@ -454,8 +559,8 @@ public final class WebChatServer {
                 sendJson(ex, 400, "{\"ok\":false,\"message\":\"Profile picture must be an image under 250 KB.\"}");
                 return;
             }
-            userDAO.updateAvatar(session.username, avatar);
-            hub.notifyAvatarUpdated(session.username, avatar);
+            userDAO.updateAvatar(session.username(), avatar);
+            hub.notifyAvatarUpdated(session.username(), avatar);
             sendJson(ex, 200, "{\"ok\":true,\"avatar\":" + jsonStr(avatar) + "}");
         } catch (Exception e) {
             logger.error("Avatar update error", e);
@@ -463,37 +568,80 @@ public final class WebChatServer {
         }
     }
 
-    private void handleLogout(HttpExchange ex) throws IOException {
-        if (handlePreflight(ex, "POST")) return;
+    // --- Session & Cookie Helpers ---
+
+    private SessionInfo resolveSession(HttpExchange ex, String fallbackBodyToken) {
+        String token = extractToken(ex, fallbackBodyToken);
+        if (token == null || token.isBlank()) return null;
         try {
-            Map<String, Object> body = parseJson(readBody(ex));
-            String token = str(body, "token");
-            if (!token.isEmpty()) {
-                WebSession session = tokens.remove(token);
-                if (session != null) {
-                    hub.leave(session);
-                    session.close();
+            return sessionDAO.findValidSession(token);
+        } catch (SQLException e) {
+            logger.error("Could not validate session", e);
+            return null;
+        }
+    }
+
+    private static String extractToken(HttpExchange ex, String fallbackBodyToken) {
+        String cookieToken = readCookie(ex, SESSION_COOKIE);
+        if (cookieToken != null && !cookieToken.isBlank()) return cookieToken;
+        String qToken = queryParam(ex.getRequestURI().getRawQuery(), "token");
+        if (qToken != null && !qToken.isBlank()) return qToken;
+        if (fallbackBodyToken != null && !fallbackBodyToken.isBlank()) return fallbackBodyToken;
+        return null;
+    }
+
+    private static String readCookie(HttpExchange ex, String name) {
+        List<String> headers = ex.getRequestHeaders().get("Cookie");
+        if (headers == null) return null;
+        for (String header : headers) {
+            for (String part : header.split(";")) {
+                String trimmed = part.trim();
+                int eq = trimmed.indexOf('=');
+                if (eq <= 0) continue;
+                if (name.equals(trimmed.substring(0, eq).trim())) {
+                    return trimmed.substring(eq + 1).trim();
                 }
             }
-        } catch (Exception ignored) {}
-        sendJson(ex, 200, "{\"ok\":true}");
+        }
+        return null;
     }
 
-    private WebSession authQuery(HttpExchange ex) {
-        String token = queryParam(ex.getRequestURI().getRawQuery(), "token");
-        return authToken(token);
+    private static void setSessionCookie(HttpExchange ex, String token, long maxAgeSeconds) {
+        boolean secure = isHttps(ex);
+        String cookie = SESSION_COOKIE + "=" + token
+                + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + maxAgeSeconds
+                + (secure ? "; Secure" : "");
+        ex.getResponseHeaders().add("Set-Cookie", cookie);
     }
 
-    private WebSession authToken(String token) {
-        return (token == null || token.isBlank()) ? null : tokens.get(token);
+    private static void clearSessionCookie(HttpExchange ex) {
+        boolean secure = isHttps(ex);
+        String cookie = SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                + (secure ? "; Secure" : "");
+        ex.getResponseHeaders().add("Set-Cookie", cookie);
+    }
+
+    private static boolean isHttps(HttpExchange ex) {
+        String proto = ex.getRequestHeaders().getFirst("X-Forwarded-Proto");
+        return proto != null && proto.toLowerCase(Locale.ROOT).startsWith("https");
+    }
+
+    private void removeSse(String token, WebSession ws) {
+        Set<WebSession> set = activeSseByToken.get(token);
+        if (set != null) {
+            set.remove(ws);
+            if (set.isEmpty()) activeSseByToken.remove(token);
+        }
     }
 
     private void sendHeartbeats() {
-        for (WebSession s : tokens.values()) {
-            if (!s.writeRaw(": ping\n\n")) {
-                tokens.remove(s.token);
-                hub.leave(s);
-                s.close();
+        for (Map.Entry<String, Set<WebSession>> entry : activeSseByToken.entrySet()) {
+            for (WebSession s : entry.getValue()) {
+                if (!s.writeRaw(": ping\n\n")) {
+                    hub.leave(s);
+                    removeSse(entry.getKey(), s);
+                    s.close();
+                }
             }
         }
     }
@@ -521,7 +669,6 @@ public final class WebChatServer {
     private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         Headers h = ex.getResponseHeaders();
-        sendCors(h);
         h.set("Content-Type", "application/json; charset=UTF-8");
         h.set("Cache-Control", "no-store");
         ex.sendResponseHeaders(status, bytes.length);
@@ -629,7 +776,6 @@ public final class WebChatServer {
         return sb.append(']').toString();
     }
 
-    /** Lightweight JSON parser supporting flat objects with string/number/boolean values and string arrays. */
     private static Map<String, Object> parseJson(String json) {
         Map<String, Object> map = new HashMap<>();
         if (json == null) return map;
@@ -757,20 +903,6 @@ public final class WebChatServer {
         }
 
         @Override
-        public void sendTyping(String convKey, String from, boolean typing) {
-            sendEvent("{\"type\":\"typing\",\"convKey\":" + jsonStr(convKey)
-                    + ",\"from\":" + jsonStr(from) + ",\"typing\":" + typing + "}");
-        }
-
-        @Override
-        public void sendReceipt(String convKey, String reader, String status, long timestamp) {
-            sendEvent("{\"type\":\"receipt\",\"convKey\":" + jsonStr(convKey)
-                    + ",\"reader\":" + jsonStr(reader)
-                    + ",\"status\":" + jsonStr(status)
-                    + ",\"timestamp\":" + timestamp + "}");
-        }
-
-        @Override
         public void sendMessage(ChatMessage msg) {
             sendEvent("{\"type\":\"message\",\"message\":" + messageJson(msg) + "}");
         }
@@ -783,6 +915,20 @@ public final class WebChatServer {
         @Override
         public void sendMessageDeleted(ChatMessage msg) {
             sendEvent("{\"type\":\"message_delete\",\"message\":" + messageJson(msg) + "}");
+        }
+
+        @Override
+        public void sendTyping(String convKey, String from, boolean typing) {
+            sendEvent("{\"type\":\"typing\",\"convKey\":" + jsonStr(convKey)
+                    + ",\"from\":" + jsonStr(from) + ",\"typing\":" + typing + "}");
+        }
+
+        @Override
+        public void sendReceipt(String convKey, String reader, String status, long timestamp) {
+            sendEvent("{\"type\":\"receipt\",\"convKey\":" + jsonStr(convKey)
+                    + ",\"reader\":" + jsonStr(reader)
+                    + ",\"status\":" + jsonStr(status)
+                    + ",\"timestamp\":" + timestamp + "}");
         }
 
         @Override
@@ -813,8 +959,8 @@ public final class WebChatServer {
 
         private void sendEvent(String jsonPayload) {
             if (!writeRaw("data: " + jsonPayload + "\n\n")) {
-                tokens.remove(token);
                 hub.leave(this);
+                removeSse(token, this);
                 close();
             }
         }

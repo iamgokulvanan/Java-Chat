@@ -45,6 +45,8 @@ public final class Database {
                 CREATE TABLE IF NOT EXISTS users (
                     id BIGINT PRIMARY KEY AUTO_INCREMENT,
                     username VARCHAR(40) NOT NULL UNIQUE,
+                    display_name VARCHAR(80),
+                    email VARCHAR(160),
                     password_hash VARCHAR(256) NOT NULL,
                     avatar_data LONGTEXT,
                     last_seen BIGINT DEFAULT 0,
@@ -82,18 +84,35 @@ public final class Database {
                     created_at BIGINT NOT NULL
                 )
                 """;
+        String createSessions = """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token VARCHAR(128) PRIMARY KEY,
+                    username VARCHAR(40) NOT NULL,
+                    created_at BIGINT NOT NULL,
+                    expires_at BIGINT NOT NULL
+                )
+                """;
         try (Connection c = getConnection();
              Statement stmt = c.createStatement()) {
             stmt.execute(createUsers);
+            addColumnIfMissing(stmt, "users", "display_name", "VARCHAR(80)");
+            addColumnIfMissing(stmt, "users", "email", "VARCHAR(160)");
             addColumnIfMissing(stmt, "users", "avatar_data", "LONGTEXT");
             addColumnIfMissing(stmt, "users", "last_seen", "BIGINT DEFAULT 0");
+            try {
+                stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)");
+            } catch (SQLException ignored) {}
             stmt.execute(createGroups);
             stmt.execute(createGroupMembers);
             stmt.execute(createMessages);
             addColumnIfMissing(stmt, "messages", "delivered_at", "BIGINT DEFAULT 0");
             addColumnIfMissing(stmt, "messages", "read_at", "BIGINT DEFAULT 0");
+            stmt.execute(createSessions);
             try {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_key, created_at)");
+            } catch (SQLException ignored) {}
+            try {
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (username)");
             } catch (SQLException ignored) {}
         }
         logger.info("Database ready ({}): {}", usingEmbeddedH2 ? "embedded H2 MySQL mode" : "external JDBC", url);

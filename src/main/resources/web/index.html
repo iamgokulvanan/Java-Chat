@@ -449,18 +449,22 @@
       </div>
 
       <div class="toggle">
-        <button id="loginTab" class="active" type="button">Sign In</button>
-        <button id="registerTab" type="button">Create Account</button>
+        <button id="loginTab" class="active" type="button">Log In</button>
+        <button id="registerTab" type="button">Sign Up</button>
       </div>
       <div id="authBanner" class="banner hidden"></div>
 
       <form id="authForm">
-        <label class="field-label" for="authUser">Username</label>
-        <input id="authUser" class="text-input" type="text" placeholder="3–40 letters, numbers, or _" autocomplete="username" required />
+        <div id="nameFieldWrap" class="hidden">
+          <label class="field-label" for="authName">Full Name</label>
+          <input id="authName" class="text-input" type="text" placeholder="Your name (2–60 characters)" autocomplete="name" />
+        </div>
+        <label id="emailLabel" class="field-label" for="authEmail">Email Address</label>
+        <input id="authEmail" class="text-input" type="text" placeholder="you@example.com" autocomplete="email" required />
         <label class="field-label" for="authPass">Password</label>
         <input id="authPass" class="text-input" type="password" placeholder="At least 6 characters" autocomplete="current-password" required />
         <label class="show-pass"><input id="showPass" type="checkbox" /> Show password</label>
-        <button id="authSubmit" class="btn-primary" type="submit">Sign In</button>
+        <button id="authSubmit" class="btn-primary" type="submit">Log In</button>
       </form>
     </div>
   </div>
@@ -607,8 +611,9 @@
     ];
 
     let registerMode = false;
-    let token = null;
     let currentUser = null;
+    let currentDisplayName = null;
+    let currentEmail = null;
     let eventSource = null;
 
     let activeType = null;
@@ -737,14 +742,19 @@
       if (!e.target.closest('#msgMenu') && !e.target.closest('.msg-more-btn')) closeMsgMenu();
     });
 
-    // Auth
+    // Auth (Login default, Signup with Name + Email + Password -> auto-login)
     function setAuthMode(reg) {
       registerMode = reg;
       $('authBanner').classList.add('hidden');
       $('authTitle').textContent = reg ? 'Create account' : 'Welcome back';
-      $('authSubmit').textContent = reg ? 'Create Account' : 'Sign In';
+      $('authSubmit').textContent = reg ? 'Sign Up' : 'Log In';
       $('loginTab').classList.toggle('active', !reg);
       $('registerTab').classList.toggle('active', reg);
+      $('nameFieldWrap').classList.toggle('hidden', !reg);
+      $('authName').required = reg;
+      $('emailLabel').textContent = reg ? 'Email Address' : 'Email (or username)';
+      $('authEmail').type = reg ? 'email' : 'text';
+      $('authEmail').placeholder = reg ? 'you@example.com' : 'you@example.com';
       $('authPass').autocomplete = reg ? 'new-password' : 'current-password';
     }
     function showBanner(msg, ok) {
@@ -757,42 +767,82 @@
 
     $('authForm').onsubmit = async e => {
       e.preventDefault();
-      const username = $('authUser').value.trim();
+      const name = $('authName').value.trim();
+      const email = $('authEmail').value.trim();
       const password = $('authPass').value;
       const btn = $('authSubmit');
-      btn.disabled = true; btn.textContent = registerMode ? 'Creating...' : 'Signing in...';
+
+      if (registerMode && name.length < 2) {
+        showBanner('Please enter your name (at least 2 characters).', false);
+        return;
+      }
+      if (registerMode && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        showBanner('Please enter a valid email address.', false);
+        return;
+      }
+      if (password.length < 6) {
+        showBanner('Password must be at least 6 characters.', false);
+        return;
+      }
+
+      btn.disabled = true; btn.textContent = registerMode ? 'Creating account...' : 'Logging in...';
       try {
-        const res = await fetch(registerMode ? '/api/register' : '/api/login', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
+        const endpoint = registerMode ? '/api/register' : '/api/login';
+        const payload = registerMode ? { name, email, password } : { email, password };
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (!data.ok) { showBanner(data.message || 'Request failed.', false); return; }
-        if (registerMode) {
-          $('authPass').value = ''; setAuthMode(false);
-          showBanner(data.message, true); $('authPass').focus();
-        } else {
-          token = data.token; currentUser = data.username;
-          await enterChat();
-        }
+        if (!data.ok) { showBanner(data.message || 'Authentication failed.', false); return; }
+
+        currentUser = data.username;
+        currentDisplayName = data.displayName || data.username;
+        currentEmail = data.email || '';
+        $('authPass').value = '';
+        await enterChat();
       } catch (_) { showBanner('Could not reach server. Please try again.', false); }
-      finally { btn.disabled = false; btn.textContent = registerMode ? 'Create Account' : 'Sign In'; }
+      finally { btn.disabled = false; btn.textContent = registerMode ? 'Sign Up' : 'Log In'; }
     };
+
+    // Automatic persistent session restoration on page load / refresh
+    async function restoreSession() {
+      try {
+        const res = await fetch('/api/me', { credentials: 'same-origin' });
+        if (!res.ok) {
+          setAuthMode(false);
+          $('authScreen').classList.remove('hidden');
+          return;
+        }
+        const data = await res.json();
+        if (data.ok && data.username) {
+          currentUser = data.username;
+          currentDisplayName = data.displayName || data.username;
+          currentEmail = data.email || '';
+          await enterChat();
+          return;
+        }
+      } catch (_) {}
+      setAuthMode(false);
+      $('authScreen').classList.remove('hidden');
+    }
 
     async function enterChat() {
       $('authScreen').classList.add('hidden');
       $('chatScreen').classList.remove('hidden');
-      document.title = 'Java Chat — ' + currentUser;
-      $('myName').textContent = currentUser;
+      document.title = 'Java Chat — ' + (currentDisplayName || currentUser);
+      $('myName').textContent = currentDisplayName || currentUser;
       await loadBootstrap();
       connectEvents();
       renderSidebar(); renderHeader(); renderMessages();
-      // On narrow mobile screens, open sidebar automatically so user picks a chat immediately.
       if (window.innerWidth <= 720) openDrawer();
     }
 
     async function loadBootstrap() {
-      const res = await fetch('/api/bootstrap?token=' + encodeURIComponent(token));
+      const res = await fetch('/api/bootstrap', { credentials: 'same-origin' });
+      if (res.status === 401) { handleSessionExpired(); return; }
       const data = await res.json();
       if (!data.ok) return;
       users.clear();
@@ -802,6 +852,17 @@
       updateMyAvatar();
     }
 
+    function handleSessionExpired() {
+      if (eventSource) { eventSource.close(); eventSource = null; }
+      currentUser = null; currentDisplayName = null; currentEmail = null;
+      users.clear(); groups.clear(); messagesByKey.clear(); unread.clear(); typingUsers.clear();
+      activeType = null; activeTarget = null;
+      $('chatScreen').classList.add('hidden'); $('chatScreen').style.height = '';
+      setAuthMode(false);
+      $('authScreen').classList.remove('hidden');
+      document.title = 'Java Chat';
+    }
+
     function updateMyAvatar() {
       const me = users.get(currentUser);
       fillAvatar($('myAvatar'), currentUser, me ? me.avatar : '');
@@ -809,7 +870,7 @@
 
     function connectEvents() {
       if (eventSource) eventSource.close();
-      eventSource = new EventSource('/api/events?token=' + encodeURIComponent(token));
+      eventSource = new EventSource('/api/events', { withCredentials: true });
       eventSource.onopen = () => {
         $('connDot').className = 'dot online';
         $('connText').textContent = 'Online';
@@ -876,12 +937,12 @@
 
     // Typing indicators (send + receive)
     function sendTypingState(isTyping) {
-      if (!token || !activeType || !activeTarget) return;
+      if (!currentUser || !activeType || !activeTarget) return;
       if (lastTypingSent === isTyping) return;
       lastTypingSent = isTyping;
       fetch('/api/typing', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, type: activeType, to: activeTarget, typing: isTyping })
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: activeType, to: activeTarget, typing: isTyping })
       }).catch(() => {});
     }
     function notifyTypingInput() {
@@ -922,10 +983,10 @@
 
     // Read & Delivery Receipts
     function sendReadReceipt(type, target) {
-      if (!token || !type || !target) return;
+      if (!currentUser || !type || !target) return;
       fetch('/api/read', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, type, target: String(target) })
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, target: String(target) })
       }).catch(() => {});
     }
     document.addEventListener('visibilitychange', () => {
@@ -977,8 +1038,8 @@
       renderSidebar(); renderHeader(); updateComposerState();
 
       try {
-        const res = await fetch('/api/messages?token=' + encodeURIComponent(token)
-          + '&type=' + encodeURIComponent(type) + '&target=' + encodeURIComponent(target));
+        const res = await fetch('/api/messages?type=' + encodeURIComponent(type) + '&target=' + encodeURIComponent(target), { credentials: 'same-origin' });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (data.ok) messagesByKey.set(key, data.messages || []);
       } catch (_) {}
@@ -1294,9 +1355,10 @@
       if (!confirm('Delete this message for everyone?')) return;
       try {
         const res = await fetch('/api/delete', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, id: msg.id })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: msg.id })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (!data.ok) toast(data.message || 'Could not delete');
         else upsertMessage(data.message, false);
@@ -1338,9 +1400,10 @@
       const m = shareMsg; closeShareModal();
       try {
         const res = await fetch('/api/send', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, type, to, kind: m.kind, text: m.text })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type, to, kind: m.kind, text: m.text })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (data.ok) { upsertMessage(data.message, true); toast('Shared to ' + label); }
         else toast(data.message || 'Could not share');
@@ -1355,16 +1418,17 @@
       e.preventDefault();
       if (mediaRecorder && mediaRecorder.state === 'recording') { recCancelled = false; mediaRecorder.stop(); return; }
       const text = $('msgInput').value.trim();
-      if (!text || !token || !activeType || !activeTarget) return;
+      if (!text || !currentUser || !activeType || !activeTarget) return;
       clearTimeout(typingStopTimer); sendTypingState(false);
 
       if (editingMsgId) {
         const id = editingMsgId; cancelEdit();
         try {
           const res = await fetch('/api/edit', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token, id, text })
+            method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, text })
           });
+          if (res.status === 401) { handleSessionExpired(); return; }
           const data = await res.json();
           if (data.ok) upsertMessage(data.message, false);
           else toast(data.message || 'Could not edit');
@@ -1375,9 +1439,10 @@
       $('msgInput').value = ''; $('emojiPicker').classList.add('hidden');
       try {
         const res = await fetch('/api/send', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, type: activeType, to: activeTarget, kind: 'text', text })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: activeType, to: activeTarget, kind: 'text', text })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (data.ok) upsertMessage(data.message, true);
         else toast(data.message || 'Could not send');
@@ -1411,9 +1476,10 @@
           reader.onloadend = async () => {
             try {
               const res = await fetch('/api/send', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, type: activeType, to: activeTarget, kind: 'voice', text: reader.result })
+                method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: activeType, to: activeTarget, kind: 'voice', text: reader.result })
               });
+              if (res.status === 401) { handleSessionExpired(); return; }
               const data = await res.json();
               if (data.ok) upsertMessage(data.message, true);
               else toast(data.message || 'Could not send voice note');
@@ -1458,9 +1524,10 @@
     $('removePhotoBtn').onclick = async () => {
       try {
         const res = await fetch('/api/avatar', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, avatar: '' })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ avatar: '' })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (data.ok) { $('profileModal').classList.add('hidden'); toast('Profile photo removed'); }
       } catch (_) { toast('Connection error'); }
@@ -1480,9 +1547,10 @@
           const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
           try {
             const res = await fetch('/api/avatar', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ token, avatar: dataUrl })
+              method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ avatar: dataUrl })
             });
+            if (res.status === 401) { handleSessionExpired(); return; }
             const data = await res.json();
             if (data.ok) { $('profileModal').classList.add('hidden'); toast('Profile photo updated'); }
             else toast(data.message || 'Could not update photo');
@@ -1520,9 +1588,10 @@
       const members = [...$('groupMemberList').querySelectorAll('input:checked')].map(i => i.value);
       try {
         const res = await fetch('/api/groups', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, name, members })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, members })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (!data.ok) { err.textContent = data.message || 'Could not create group.'; err.classList.remove('hidden'); return; }
         groups.set(String(data.group.id), data.group);
@@ -1538,9 +1607,10 @@
       if (!confirm('Delete group "' + (g ? g.name : '') + '" and all its messages?')) return;
       try {
         const res = await fetch('/api/groups/delete', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, groupId: activeTarget })
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ groupId: activeTarget })
         });
+        if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (!data.ok) toast(data.message || 'Could not delete group');
       } catch (_) { toast('Connection error'); }
@@ -1550,28 +1620,25 @@
       return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
 
-    function doLogout() {
+    async function doLogout() {
       sendTypingState(false);
-      if (token && navigator.sendBeacon) {
-        navigator.sendBeacon('/api/logout', new Blob([JSON.stringify({ token })], { type: 'application/json' }));
-      }
       if (eventSource) { eventSource.close(); eventSource = null; }
-      token = null; currentUser = null;
+      try {
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (_) {}
+      handleSessionExpired();
     }
-    $('logoutBtn').onclick = () => {
-      doLogout();
-      users.clear(); groups.clear(); messagesByKey.clear(); unread.clear(); typingUsers.clear();
-      activeType = null; activeTarget = null;
-      $('chatScreen').classList.add('hidden'); $('chatScreen').style.height = '';
-      $('authScreen').classList.remove('hidden'); $('authPass').value = '';
-      document.title = 'Java Chat';
-    };
-    window.addEventListener('pagehide', doLogout);
+    $('logoutBtn').onclick = doLogout;
 
+    // Close drawer helpers
     function openDrawer() { $('sidebar').classList.add('open'); $('backdrop').classList.add('open'); }
     function closeDrawer() { $('sidebar').classList.remove('open'); $('backdrop').classList.remove('open'); }
     $('menuBtn').onclick = openDrawer;
     $('backdrop').onclick = closeDrawer;
+
+    // Restore persistent session on load (keeps logged-in users authenticated across refresh/reopen)
+    $('authScreen').classList.add('hidden');
+    restoreSession();
   </script>
 </body>
 </html>
