@@ -10,16 +10,19 @@ import java.util.List;
 public class MessageDAO {
     public record ChatMessage(
             String id,
-            String convType,   // "dm" or "group"
-            String convKey,    // "dm:alice:bob" or "group:12"
+            String convType,     // "dm" or "group"
+            String convKey,      // "dm:alice:bob" or "group:12"
             String sender,
-            String recipient,  // peer username or groupId as string
-            String kind,       // "text" or "voice"
+            String recipient,    // peer username or groupId as string
+            String kind,         // "text", "voice", "image", "video", "file"
             String content,
             boolean edited,
             boolean deleted,
             long deliveredAt,
             long readAt,
+            String replyToId,
+            String replySender,
+            String replyPreview,
             long createdAt
     ) {}
 
@@ -35,8 +38,10 @@ public class MessageDAO {
 
     public void save(ChatMessage m) throws SQLException {
         String sql = """
-                INSERT INTO messages(id, conv_type, conv_key, sender, recipient, kind, content, edited, deleted, delivered_at, read_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages(id, conv_type, conv_key, sender, recipient, kind, content,
+                                     edited, deleted, delivered_at, read_at,
+                                     reply_to_id, reply_sender, reply_preview, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         try (Connection c = Database.getInstance().getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
@@ -51,15 +56,27 @@ public class MessageDAO {
             ps.setBoolean(9, m.deleted());
             ps.setLong(10, m.deliveredAt());
             ps.setLong(11, m.readAt());
-            ps.setLong(12, m.createdAt());
+            setNullable(ps, 12, m.replyToId());
+            setNullable(ps, 13, m.replySender());
+            setNullable(ps, 14, m.replyPreview());
+            ps.setLong(15, m.createdAt());
             ps.executeUpdate();
         }
+    }
+
+    private static void setNullable(PreparedStatement ps, int index, String val) throws SQLException {
+        if (val == null || val.isBlank()) ps.setNull(index, Types.VARCHAR);
+        else ps.setString(index, val);
     }
 
     public ChatMessage findById(String id) throws SQLException {
         String sql = """
                 SELECT id, conv_type, conv_key, sender, recipient, kind, content, edited, deleted,
-                       COALESCE(delivered_at, 0) AS delivered_at, COALESCE(read_at, 0) AS read_at, created_at
+                       COALESCE(delivered_at, 0) AS delivered_at, COALESCE(read_at, 0) AS read_at,
+                       COALESCE(reply_to_id, '') AS reply_to_id,
+                       COALESCE(reply_sender, '') AS reply_sender,
+                       COALESCE(reply_preview, '') AS reply_preview,
+                       created_at
                 FROM messages WHERE id = ?
                 """;
         try (Connection c = Database.getInstance().getConnection();
@@ -95,11 +112,9 @@ public class MessageDAO {
         return findById(id);
     }
 
-    /** Mark all pending DMs and group messages addressed to recipient as delivered. Returns list of updated convKeys. */
     public List<String> markDeliveredForUser(String username, List<Long> groupIds, long now) throws SQLException {
         List<String> touched = new ArrayList<>();
         try (Connection c = Database.getInstance().getConnection()) {
-            // Find DM conversations with undelivered messages for this user
             try (PreparedStatement ps = c.prepareStatement(
                     "SELECT DISTINCT conv_key FROM messages WHERE conv_type = 'dm' AND recipient = ? AND COALESCE(delivered_at, 0) = 0")) {
                 ps.setString(1, username);
@@ -127,7 +142,6 @@ public class MessageDAO {
         return touched;
     }
 
-    /** Mark all messages in a conversation from other senders as delivered + read. */
     public int markRead(String convKey, String reader, long now) throws SQLException {
         String sql = """
                 UPDATE messages
@@ -148,7 +162,11 @@ public class MessageDAO {
     public List<ChatMessage> getHistory(String convKey, int limit) throws SQLException {
         String sql = """
                 SELECT id, conv_type, conv_key, sender, recipient, kind, content, edited, deleted,
-                       COALESCE(delivered_at, 0) AS delivered_at, COALESCE(read_at, 0) AS read_at, created_at
+                       COALESCE(delivered_at, 0) AS delivered_at, COALESCE(read_at, 0) AS read_at,
+                       COALESCE(reply_to_id, '') AS reply_to_id,
+                       COALESCE(reply_sender, '') AS reply_sender,
+                       COALESCE(reply_preview, '') AS reply_preview,
+                       created_at
                 FROM messages
                 WHERE conv_key = ?
                 ORDER BY created_at DESC
@@ -180,6 +198,9 @@ public class MessageDAO {
                 rs.getBoolean("deleted"),
                 rs.getLong("delivered_at"),
                 rs.getLong("read_at"),
+                rs.getString("reply_to_id"),
+                rs.getString("reply_sender"),
+                rs.getString("reply_preview"),
                 rs.getLong("created_at")
         );
     }

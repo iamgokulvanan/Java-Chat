@@ -8,7 +8,7 @@ import java.util.Base64;
 
 /** Persistent DB-backed authentication sessions with expiration and cryptographically random tokens. */
 public class SessionDAO {
-    public static final long SESSION_DURATION_MS = 7L * 24 * 60 * 60 * 1000; // 7 days
+    public static final long SESSION_DURATION_MS = 30L * 24 * 60 * 60 * 1000; // 30 days
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public record SessionInfo(String token, String username, long createdAt, long expiresAt) {}

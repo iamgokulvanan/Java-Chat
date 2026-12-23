@@ -88,6 +88,7 @@ public final class WebChatServer {
         server.createContext("/api/avatar", this::handleAvatar);
         server.createContext("/api/settings/profile", this::handleUpdateProfile);
         server.createContext("/api/settings/password", this::handleChangePassword);
+        server.createContext("/api/chat-theme", this::handleChatTheme);
         server.start();
 
         heartbeatExec.scheduleAtFixedRate(this::sendHeartbeats, 15, 15, TimeUnit.SECONDS);
@@ -229,6 +230,8 @@ public final class WebChatServer {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Account not found.\"}");
                 return;
             }
+            // Refresh persistent cookie lifetime on active visit
+            setSessionCookie(ex, session.token(), SessionDAO.SESSION_DURATION_MS / 1000);
             sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(account.username())
                     + ",\"displayName\":" + jsonStr(account.displayName())
                     + ",\"email\":" + jsonStr(account.email()) + "}");
@@ -290,9 +293,19 @@ public final class WebChatServer {
             }
             groupsJson.append(']');
 
+            Map<String, String> chatThemes = userDAO.getChatThemes(session.username());
+            StringBuilder themesJson = new StringBuilder("{");
+            int ti = 0;
+            for (Map.Entry<String, String> e : chatThemes.entrySet()) {
+                if (ti++ > 0) themesJson.append(',');
+                themesJson.append(jsonStr(e.getKey())).append(':').append(jsonStr(e.getValue()));
+            }
+            themesJson.append('}');
+
             sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(session.username())
                     + ",\"users\":" + usersJson
-                    + ",\"groups\":" + groupsJson + "}");
+                    + ",\"groups\":" + groupsJson
+                    + ",\"chatThemes\":" + themesJson + "}");
         } catch (Exception e) {
             logger.error("Bootstrap error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not load chat data.\"}");
@@ -413,10 +426,16 @@ public final class WebChatServer {
                 if (content.length() > 4000) content = content.substring(0, 4000);
             }
 
+            String replyToId = safeTrim(str(body, "replyToId"));
+            String replySender = safeTrim(str(body, "replySender"));
+            String replyPreview = safeTrim(str(body, "replyPreview"));
+            if (replyPreview.length() > 220) replyPreview = replyPreview.substring(0, 220);
+
             ChatMessage saved;
             if ("group".equals(type)) {
                 long groupId = Long.parseLong(to);
-                saved = hub.sendGroupMessage(session.username(), groupId, kind, content);
+                saved = hub.sendGroupMessage(session.username(), groupId, kind, content,
+                        replyToId, replySender, replyPreview);
                 if (saved == null) {
                     sendJson(ex, 403, "{\"ok\":false,\"message\":\"You are not a member of this group.\"}");
                     return;
@@ -426,7 +445,8 @@ public final class WebChatServer {
                     sendJson(ex, 400, "{\"ok\":false,\"message\":\"Select a person or group first.\"}");
                     return;
                 }
-                saved = hub.sendDirectMessage(session.username(), to, kind, content);
+                saved = hub.sendDirectMessage(session.username(), to, kind, content,
+                        replyToId, replySender, replyPreview);
             }
             sendJson(ex, 200, "{\"ok\":true,\"message\":" + messageJson(saved) + "}");
         } catch (Exception e) {
@@ -644,6 +664,37 @@ public final class WebChatServer {
         }
     }
 
+    private void handleChatTheme(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        try {
+            Map<String, Object> body = parseJson(readBody(ex));
+            SessionInfo session = resolveSession(ex, str(body, "token"));
+            if (session == null) {
+                sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
+                return;
+            }
+            String type = safeTrim(str(body, "type"));
+            String target = safeTrim(str(body, "target"));
+            String theme = safeTrim(str(body, "theme")).toLowerCase(Locale.ROOT);
+            Set<String> allowed = Set.of("classic", "ocean", "midnight", "sunset", "lavender", "forest");
+            if (!allowed.contains(theme)) theme = "classic";
+            String convKey;
+            if ("group".equals(type)) {
+                convKey = MessageDAO.groupKey(Long.parseLong(target));
+            } else if ("dm".equals(type) && !target.isEmpty()) {
+                convKey = MessageDAO.dmKey(session.username(), target);
+            } else {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid conversation.\"}");
+                return;
+            }
+            userDAO.setChatTheme(session.username(), convKey, theme);
+            sendJson(ex, 200, "{\"ok\":true,\"convKey\":" + jsonStr(convKey) + ",\"theme\":" + jsonStr(theme) + "}");
+        } catch (Exception e) {
+            logger.error("Chat theme update error", e);
+            sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not save chat theme.\"}");
+        }
+    }
+
     // --- Session & Cookie Helpers ---
 
     private SessionInfo resolveSession(HttpExchange ex, String fallbackBodyToken) {
@@ -829,6 +880,9 @@ public final class WebChatServer {
                 + ",\"deleted\":" + m.deleted()
                 + ",\"deliveredAt\":" + m.deliveredAt()
                 + ",\"readAt\":" + m.readAt()
+                + ",\"replyToId\":" + jsonStr(m.replyToId() == null ? "" : m.replyToId())
+                + ",\"replySender\":" + jsonStr(m.replySender() == null ? "" : m.replySender())
+                + ",\"replyPreview\":" + jsonStr(m.replyPreview() == null ? "" : m.replyPreview())
                 + ",\"createdAt\":" + m.createdAt() + "}";
     }
 

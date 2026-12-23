@@ -6,8 +6,10 @@ import com.gokul.chat.util.PasswordUtil;
 
 import java.sql.*;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class UserDAO {
     public record UserProfile(String username, String avatar, long lastSeen) {}
@@ -135,6 +137,39 @@ public class UserDAO {
             }
         }
         return null;
+    }
+
+    public void setChatTheme(String username, String convKey, String themeId) throws SQLException {
+        try (Connection c = Database.getInstance().getConnection()) {
+            try (PreparedStatement del = c.prepareStatement(
+                    "DELETE FROM chat_themes WHERE username = ? AND conv_key = ?")) {
+                del.setString(1, username);
+                del.setString(2, convKey);
+                del.executeUpdate();
+            }
+            if (themeId != null && !themeId.isBlank() && !"classic".equals(themeId)) {
+                try (PreparedStatement ins = c.prepareStatement(
+                        "INSERT INTO chat_themes(username, conv_key, theme_id) VALUES (?, ?, ?)")) {
+                    ins.setString(1, username);
+                    ins.setString(2, convKey);
+                    ins.setString(3, themeId);
+                    ins.executeUpdate();
+                }
+            }
+        }
+    }
+
+    public Map<String, String> getChatThemes(String username) throws SQLException {
+        Map<String, String> map = new HashMap<>();
+        try (Connection c = Database.getInstance().getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT conv_key, theme_id FROM chat_themes WHERE username = ?")) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) map.put(rs.getString(1), rs.getString(2));
+            }
+        }
+        return map;
     }
 
     public boolean updateDisplayName(String username, String displayName) throws SQLException {

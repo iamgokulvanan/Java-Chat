@@ -76,6 +76,11 @@ public final class ChatHub {
     }
 
     public ChatMessage sendDirectMessage(String from, String to, String kind, String content) throws SQLException {
+        return sendDirectMessage(from, to, kind, content, null, null, null);
+    }
+
+    public ChatMessage sendDirectMessage(String from, String to, String kind, String content,
+                                         String replyToId, String replySender, String replyPreview) throws SQLException {
         long now = System.currentTimeMillis();
         long deliveredAt = hasUser(to) ? now : 0L;
         ChatMessage msg = new ChatMessage(
@@ -90,6 +95,9 @@ public final class ChatHub {
                 false,
                 deliveredAt,
                 0L,
+                replyToId,
+                replySender,
+                replyPreview,
                 now
         );
         messageDAO.save(msg);
@@ -98,6 +106,11 @@ public final class ChatHub {
     }
 
     public ChatMessage sendGroupMessage(String from, long groupId, String kind, String content) throws SQLException {
+        return sendGroupMessage(from, groupId, kind, content, null, null, null);
+    }
+
+    public ChatMessage sendGroupMessage(String from, long groupId, String kind, String content,
+                                        String replyToId, String replySender, String replyPreview) throws SQLException {
         if (!groupDAO.isMember(groupId, from)) return null;
         List<String> members = groupDAO.getGroupMembers(groupId);
         long now = System.currentTimeMillis();
@@ -120,6 +133,9 @@ public final class ChatHub {
                 false,
                 anyOtherOnline ? now : 0L,
                 0L,
+                replyToId,
+                replySender,
+                replyPreview,
                 now
         );
         messageDAO.save(msg);

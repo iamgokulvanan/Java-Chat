@@ -81,6 +81,9 @@ public final class Database {
                     deleted BOOLEAN DEFAULT FALSE,
                     delivered_at BIGINT DEFAULT 0,
                     read_at BIGINT DEFAULT 0,
+                    reply_to_id VARCHAR(36),
+                    reply_sender VARCHAR(40),
+                    reply_preview VARCHAR(240),
                     created_at BIGINT NOT NULL
                 )
                 """;
@@ -90,6 +93,14 @@ public final class Database {
                     username VARCHAR(40) NOT NULL,
                     created_at BIGINT NOT NULL,
                     expires_at BIGINT NOT NULL
+                )
+                """;
+        String createChatThemes = """
+                CREATE TABLE IF NOT EXISTS chat_themes (
+                    username VARCHAR(40) NOT NULL,
+                    conv_key VARCHAR(120) NOT NULL,
+                    theme_id VARCHAR(30) NOT NULL,
+                    PRIMARY KEY (username, conv_key)
                 )
                 """;
         try (Connection c = getConnection();
@@ -107,7 +118,11 @@ public final class Database {
             stmt.execute(createMessages);
             addColumnIfMissing(stmt, "messages", "delivered_at", "BIGINT DEFAULT 0");
             addColumnIfMissing(stmt, "messages", "read_at", "BIGINT DEFAULT 0");
+            addColumnIfMissing(stmt, "messages", "reply_to_id", "VARCHAR(36)");
+            addColumnIfMissing(stmt, "messages", "reply_sender", "VARCHAR(40)");
+            addColumnIfMissing(stmt, "messages", "reply_preview", "VARCHAR(240)");
             stmt.execute(createSessions);
+            stmt.execute(createChatThemes);
             try {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_key, created_at)");
             } catch (SQLException ignored) {}
