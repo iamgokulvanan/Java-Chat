@@ -19,6 +19,8 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
@@ -30,7 +32,9 @@ public final class WebChatServer {
     private static final String SESSION_COOKIE = "chat_session";
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
-    private static final int MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB for up to ~8 MB video/docs (Base64)
+    private static final int MAX_BODY_BYTES = 12 * 1024 * 1024;
+    private static final long MAX_UPLOAD_BYTES = 15L * 1024 * 1024; // Fast raw binary upload up to 15 MB
+    private static final Path UPLOAD_DIR = Path.of("data", "uploads");
     private static final int MAX_AVATAR_LEN = 350_000;
     private static final int MAX_VOICE_LEN = 2_400_000;
     private static final int MAX_IMAGE_LEN = 6_000_000;
@@ -57,10 +61,11 @@ public final class WebChatServer {
 
     public void start() throws IOException {
         try {
+            Files.createDirectories(UPLOAD_DIR);
             int purged = sessionDAO.purgeExpired();
             if (purged > 0) logger.info("Purged {} expired session(s)", purged);
-        } catch (SQLException e) {
-            logger.warn("Could not purge expired sessions on startup", e);
+        } catch (Exception e) {
+            logger.warn("Startup housekeeping warning", e);
         }
 
         server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
@@ -79,6 +84,8 @@ public final class WebChatServer {
         server.createContext("/api/events", this::handleEvents);
         server.createContext("/api/messages", this::handleMessages);
         server.createContext("/api/send", this::handleSend);
+        server.createContext("/api/upload", this::handleUpload);
+        server.createContext("/api/media/", this::handleMedia);
         server.createContext("/api/edit", this::handleEdit);
         server.createContext("/api/delete", this::handleDelete);
         server.createContext("/api/typing", this::handleTyping);
@@ -154,11 +161,7 @@ public final class WebChatServer {
                 sendJson(ex, 400, "{\"ok\":false,\"message\":\"Password must be at least 6 characters.\"}");
                 return;
             }
-            if (userDAO.emailExists(email)) {
-                sendJson(ex, 409, "{\"ok\":false,\"message\":\"An account with this email already exists.\"}");
-                return;
-            }
-
+            // Single DB check: registerWithEmail checks duplicate email + inserts in one connection
             UserAccount account = userDAO.registerWithEmail(name, email, password);
             if (account == null) {
                 sendJson(ex, 409, "{\"ok\":false,\"message\":\"An account with this email already exists.\"}");
@@ -453,6 +456,201 @@ public final class WebChatServer {
             logger.error("Web send error", e);
             sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not send message.\"}");
         }
+    }
+
+    /** Fast raw binary upload endpoint (no Base64 bloat, no JSON parsing overhead). */
+    private void handleUpload(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "POST")) return;
+        SessionInfo session = resolveSession(ex, null);
+        if (session == null) {
+            sendJson(ex, 401, "{\"ok\":false,\"message\":\"Please sign in again.\"}");
+            return;
+        }
+        try {
+            String query = ex.getRequestURI().getRawQuery();
+            String type = safeTrim(queryParam(query, "type"));
+            String to = safeTrim(queryParam(query, "to"));
+            String kind = safeTrim(queryParam(query, "kind"));
+            String origName = safeTrim(queryParam(query, "name"));
+            if (origName.isEmpty()) origName = kind.isEmpty() ? "file" : kind;
+            if (origName.length() > 140) origName = origName.substring(origName.length() - 140);
+            String replyToId = safeTrim(queryParam(query, "replyToId"));
+            String replySender = safeTrim(queryParam(query, "replySender"));
+            String replyPreview = safeTrim(queryParam(query, "replyPreview"));
+            if (replyPreview.length() > 220) replyPreview = replyPreview.substring(0, 220);
+
+            if (!Set.of("image", "video", "file", "voice").contains(kind)) {
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Unsupported attachment type.\"}");
+                return;
+            }
+
+            String mime = safeTrim(ex.getRequestHeaders().getFirst("Content-Type"));
+            if (mime.isEmpty() || mime.contains("json")) mime = guessMime(origName, kind);
+
+            String ext = safeExt(origName, kind);
+            String id = UUID.randomUUID().toString();
+            String storedName = id + ext;
+            Files.createDirectories(UPLOAD_DIR);
+            Path target = UPLOAD_DIR.resolve(storedName);
+
+            long written = 0;
+            try (InputStream is = ex.getRequestBody();
+                 OutputStream os = new BufferedOutputStream(Files.newOutputStream(target), 65536)) {
+                byte[] buf = new byte[65536];
+                int read;
+                while ((read = is.read(buf)) != -1) {
+                    written += read;
+                    if (written > MAX_UPLOAD_BYTES) {
+                        os.close();
+                        Files.deleteIfExists(target);
+                        sendJson(ex, 413, "{\"ok\":false,\"message\":\"File too large (max 15 MB).\"}");
+                        return;
+                    }
+                    os.write(buf, 0, read);
+                }
+            }
+            if (written == 0) {
+                Files.deleteIfExists(target);
+                sendJson(ex, 400, "{\"ok\":false,\"message\":\"Uploaded file is empty.\"}");
+                return;
+            }
+
+            // Persist lightweight metadata pointer instead of megabytes of Base64 JSON
+            String url = "/api/media/" + storedName;
+            String envelope = "{\"name\":" + jsonStr(origName)
+                    + ",\"mime\":" + jsonStr(mime)
+                    + ",\"size\":" + written
+                    + ",\"url\":" + jsonStr(url) + "}";
+
+            ChatMessage saved;
+            if ("group".equals(type)) {
+                long groupId = Long.parseLong(to);
+                saved = hub.sendGroupMessage(session.username(), groupId, kind, envelope,
+                        replyToId, replySender, replyPreview);
+                if (saved == null) {
+                    Files.deleteIfExists(target);
+                    sendJson(ex, 403, "{\"ok\":false,\"message\":\"You are not a member of this group.\"}");
+                    return;
+                }
+            } else {
+                if (to.isEmpty()) {
+                    Files.deleteIfExists(target);
+                    sendJson(ex, 400, "{\"ok\":false,\"message\":\"Select a person or group first.\"}");
+                    return;
+                }
+                saved = hub.sendDirectMessage(session.username(), to, kind, envelope,
+                        replyToId, replySender, replyPreview);
+            }
+            sendJson(ex, 200, "{\"ok\":true,\"message\":" + messageJson(saved) + "}");
+        } catch (Exception e) {
+            logger.error("Binary upload error", e);
+            sendJson(ex, 500, "{\"ok\":false,\"message\":\"Could not upload file.\"}");
+        }
+    }
+
+    /** Serves uploaded media with immutable caching and HTTP Range (206) support for instant video streaming. */
+    private void handleMedia(HttpExchange ex) throws IOException {
+        if (handlePreflight(ex, "GET")) return;
+        String path = ex.getRequestURI().getPath();
+        String name = path.substring("/api/media/".length());
+        if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) {
+            sendJson(ex, 400, "{\"ok\":false,\"message\":\"Invalid file.\"}");
+            return;
+        }
+        Path file = UPLOAD_DIR.resolve(name).normalize();
+        if (!file.startsWith(UPLOAD_DIR.normalize()) || !Files.exists(file)) {
+            sendJson(ex, 404, "{\"ok\":false,\"message\":\"File not found.\"}");
+            return;
+        }
+        long length = Files.size(file);
+        String mime = guessMime(name, "");
+        Headers h = ex.getResponseHeaders();
+        h.set("Content-Type", mime);
+        h.set("Accept-Ranges", "bytes");
+        h.set("Cache-Control", "public, max-age=31536000, immutable");
+        if (mime.equals("text/html") || mime.equals("image/svg+xml")) {
+            h.set("Content-Disposition", "attachment; filename=\"" + name + "\"");
+        }
+
+        String range = ex.getRequestHeaders().getFirst("Range");
+        long start = 0, end = length - 1;
+        boolean partial = false;
+        if (range != null && range.startsWith("bytes=")) {
+            String[] r = range.substring(6).split("-", 2);
+            try {
+                if (!r[0].isBlank()) start = Long.parseLong(r[0].trim());
+                if (r.length > 1 && !r[1].isBlank()) end = Long.parseLong(r[1].trim());
+                if (start < 0) start = 0;
+                if (end >= length) end = length - 1;
+                if (start <= end) partial = true;
+            } catch (NumberFormatException ignored) {}
+        }
+
+        long contentLen = end - start + 1;
+        if (partial) {
+            h.set("Content-Range", "bytes " + start + "-" + end + "/" + length);
+            ex.sendResponseHeaders(206, contentLen);
+        } else {
+            ex.sendResponseHeaders(200, length);
+        }
+
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r");
+             OutputStream os = ex.getResponseBody()) {
+            raf.seek(start);
+            byte[] buf = new byte[65536];
+            long remaining = partial ? contentLen : length;
+            while (remaining > 0) {
+                int read = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                if (read == -1) break;
+                os.write(buf, 0, read);
+                remaining -= read;
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private static String safeExt(String filename, String kind) {
+        int dot = filename.lastIndexOf('.');
+        if (dot > 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9.]", "");
+            if (ext.length() >= 2 && ext.length() <= 10) return ext;
+        }
+        return switch (kind) {
+            case "image" -> ".jpg";
+            case "video" -> ".mp4";
+            case "voice" -> ".webm";
+            default -> ".bin";
+        };
+    }
+
+    private static String guessMime(String name, String kind) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=UTF-8";
+        if (lower.endsWith(".csv")) return "text/csv; charset=UTF-8";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".zip")) return "application/zip";
+        if (lower.endsWith(".doc")) return "application/msword";
+        if (lower.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (lower.endsWith(".xls")) return "application/vnd.ms-excel";
+        if (lower.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (lower.endsWith(".ppt")) return "application/vnd.ms-powerpoint";
+        if (lower.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        return switch (kind) {
+            case "image" -> "image/jpeg";
+            case "video" -> "video/mp4";
+            case "voice" -> "audio/webm";
+            default -> "application/octet-stream";
+        };
     }
 
     private void handleEdit(HttpExchange ex) throws IOException {
@@ -836,6 +1034,8 @@ public final class WebChatServer {
         if (content.startsWith(requiredDataPrefix)) return true;
         if (content.startsWith("{")) {
             Map<String, Object> env = parseJson(content);
+            String url = str(env, "url");
+            if (url.startsWith("/api/media/") && !url.contains("..")) return true;
             String data = str(env, "data");
             return data.startsWith(requiredDataPrefix);
         }

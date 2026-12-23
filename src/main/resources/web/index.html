@@ -1242,6 +1242,14 @@
     $('chatThemeBtn').onclick = openThemeModal;
     $('closeThemeBtn').onclick = () => $('themeModal').classList.add('hidden');
 
+    // Emoji picker toggle (fixes emoji button click!)
+    $('emojiBtn').onclick = e => {
+      e.stopPropagation();
+      if (!activeType || !activeTarget) return;
+      $('attachMenu').classList.add('hidden');
+      $('emojiPicker').classList.toggle('hidden');
+    };
+
     // Global click-outside closer
     document.addEventListener('click', e => {
       if (!e.target.closest('#emojiPicker') && !e.target.closest('#emojiBtn')) $('emojiPicker').classList.add('hidden');
@@ -1249,11 +1257,14 @@
       if (!e.target.closest('#msgMenu') && !e.target.closest('.msg-more-btn')) closeMsgMenu();
     });
 
-    // Attachment helpers
+    // Attachment helpers (supports fast /api/media/ URLs AND legacy Base64 data URLs)
     function parseMedia(msg) {
       if (!msg || !msg.text) return { name: 'file', size: 0, data: '' };
       if (msg.text.startsWith('{')) {
-        try { const o = JSON.parse(msg.text); return { name: o.name || 'file', size: o.size || 0, data: o.data || '' }; } catch (_) {}
+        try {
+          const o = JSON.parse(msg.text);
+          return { name: o.name || 'file', size: o.size || 0, data: o.url || o.data || '' };
+        } catch (_) {}
       }
       return { name: msg.kind === 'image' ? 'image.jpg' : msg.kind === 'video' ? 'video.mp4' : 'file', size: 0, data: msg.text };
     }
@@ -1289,37 +1300,89 @@
     $('attachVidBtn').onclick = () => { $('attachMenu').classList.add('hidden'); $('vidFileInput').click(); };
     $('attachDocBtn').onclick = () => { $('attachMenu').classList.add('hidden'); $('docFileInput').click(); };
     $('imgFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendImageFile(f); };
-    $('vidFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendRawAttachment(f, 'video', 8 * 1024 * 1024); };
-    $('docFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) sendRawAttachment(f, 'file', 8 * 1024 * 1024); };
+    $('vidFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadBinaryAttachment(f, 'video', 15 * 1024 * 1024); };
+    $('docFileInput').onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadBinaryAttachment(f, 'file', 15 * 1024 * 1024); };
 
     function sendImageFile(file) {
       if (!activeType || !activeTarget) return;
-      if (file.size > 12 * 1024 * 1024) { toast('Image too large (max 12 MB)'); return; }
-      toast('Sending image...');
-      if (file.type === 'image/gif' && file.size <= 3.5 * 1024 * 1024) { sendRawAttachment(file, 'image', 4 * 1024 * 1024); return; }
+      if (file.size > 15 * 1024 * 1024) { toast('Image too large (max 15 MB)'); return; }
+      // Keep animated GIFs and small images untouched for zero-latency upload!
+      if (file.type === 'image/gif' || file.size <= 350 * 1024) {
+        uploadBinaryAttachment(file, 'image', 15 * 1024 * 1024);
+        return;
+      }
       const reader = new FileReader();
       reader.onload = ev => {
         const img = new Image();
-        img.onload = async () => {
-          const maxD = 1440; let w = img.width, h = img.height;
+        img.onload = () => {
+          const maxD = 1280; let w = img.width, h = img.height;
           if (w > maxD || h > maxD) { const sc = Math.min(maxD / w, maxD / h); w = Math.round(w * sc); h = Math.round(h * sc); }
           const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
           cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          const url = cv.toDataURL('image/jpeg', 0.84);
-          await postSend('image', JSON.stringify({ name: file.name || 'photo.jpg', size: Math.round(url.length * 0.75), data: url }));
+          cv.toBlob(blob => {
+            if (blob) uploadBinaryAttachment(blob, 'image', 15 * 1024 * 1024, (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg');
+            else uploadBinaryAttachment(file, 'image', 15 * 1024 * 1024);
+          }, 'image/jpeg', 0.78);
         };
-        img.onerror = () => sendRawAttachment(file, 'image', 4 * 1024 * 1024);
+        img.onerror = () => uploadBinaryAttachment(file, 'image', 15 * 1024 * 1024);
         img.src = ev.target.result;
       };
       reader.readAsDataURL(file);
     }
-    function sendRawAttachment(file, kind, maxBytes) {
+
+    /** Fast raw binary upload with optimistic instant preview bubble in chat. */
+    async function uploadBinaryAttachment(blobOrFile, kind, maxBytes, overrideName) {
       if (!activeType || !activeTarget) return;
-      if (file.size > maxBytes) { toast(`File too large (max ${Math.round(maxBytes / 1048576)} MB)`); return; }
-      toast(kind === 'video' ? 'Uploading video...' : kind === 'image' ? 'Sending image...' : 'Sending document...');
-      const r = new FileReader();
-      r.onload = async ev => { await postSend(kind, JSON.stringify({ name: file.name || kind, size: file.size, data: ev.target.result })); };
-      r.readAsDataURL(file);
+      const size = blobOrFile.size || 0;
+      if (size > maxBytes) { toast(`File too large (max ${Math.round(maxBytes / 1048576)} MB)`); return; }
+      const fileName = overrideName || blobOrFile.name || (kind === 'voice' ? 'voice.webm' : kind);
+      const targetType = activeType, targetId = activeTarget, convKey = activeKey();
+
+      // Build query params (supports swipe-to-reply on media!)
+      const qs = new URLSearchParams({ type: targetType, to: targetId, kind, name: fileName });
+      if (replyingTo) {
+        qs.set('replyToId', replyingTo.id);
+        qs.set('replySender', replyingTo.sender);
+        qs.set('replyPreview', replyingTo.preview);
+        clearContext();
+      }
+
+      // Instant optimistic bubble using local object URL so user sees it IMMEDIATELY!
+      const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+      const localUrl = URL.createObjectURL(blobOrFile);
+      const tempMsg = {
+        id: tempId, convType: targetType, convKey, from: currentUser, to: targetId,
+        kind, text: JSON.stringify({ name: fileName, size, url: localUrl }),
+        edited: false, deleted: false, deliveredAt: 0, readAt: 0,
+        replyToId: qs.get('replyToId') || '', replySender: qs.get('replySender') || '', replyPreview: qs.get('replyPreview') || '',
+        createdAt: Date.now()
+      };
+      upsertMessage(tempMsg, true);
+
+      try {
+        const res = await fetch('/api/upload?' + qs.toString(), {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': blobOrFile.type || 'application/octet-stream' },
+          body: blobOrFile
+        });
+        if (res.status === 401) { removeTempMessage(convKey, tempId, localUrl); handleSessionExpired(); return; }
+        const data = await res.json();
+        removeTempMessage(convKey, tempId, localUrl);
+        if (data.ok) upsertMessage(data.message, true);
+        else toast(data.message || 'Upload failed');
+      } catch (_) {
+        removeTempMessage(convKey, tempId, localUrl);
+        toast('Upload failed — check connection');
+      }
+    }
+
+    function removeTempMessage(convKey, tempId, localUrl) {
+      const list = messagesByKey.get(convKey);
+      if (list) {
+        const i = list.findIndex(m => m.id === tempId);
+        if (i >= 0) list.splice(i, 1);
+      }
+      if (localUrl) setTimeout(() => URL.revokeObjectURL(localUrl), 1500);
     }
 
     async function postSend(kind, text) {
@@ -1351,8 +1414,8 @@
       if (!activeType) return;
       const f = e.dataTransfer?.files?.[0]; if (!f) return;
       if (f.type.startsWith('image/')) sendImageFile(f);
-      else if (f.type.startsWith('video/')) sendRawAttachment(f, 'video', 8 * 1024 * 1024);
-      else sendRawAttachment(f, 'file', 8 * 1024 * 1024);
+      else if (f.type.startsWith('video/')) uploadBinaryAttachment(f, 'video', 15 * 1024 * 1024);
+      else uploadBinaryAttachment(f, 'file', 15 * 1024 * 1024);
     });
     $('msgInput').addEventListener('paste', e => {
       const items = e.clipboardData?.items; if (!items || !activeType) return;
@@ -1441,8 +1504,9 @@
       $('chatScreen').classList.remove('hidden');
       document.title = 'PulseChat — ' + (currentDisplayName || currentUser);
       $('myName').textContent = currentDisplayName || currentUser;
-      await loadBootstrap();
+      // Open SSE stream in parallel with bootstrap for faster login/signup entry
       connectEvents();
+      await loadBootstrap();
       renderSidebar(); renderHeader(); renderMessages(); applyChatTheme(); updateActionFab();
       if (window.innerWidth <= 720) openDrawer();
     }
@@ -1819,9 +1883,10 @@
           if (m.deleted) {
             bubble.textContent = 'This message was deleted';
           } else if (m.kind === 'voice') {
+            const media = parseMedia(m);
             const vl = document.createElement('div'); vl.className = 'voice-label';
             vl.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1H3v1a9 9 0 0 0 8 8.94V22h2v-2.06A9 9 0 0 0 21 11v-1h-2z"/></svg> Voice message';
-            const au = document.createElement('audio'); au.controls = true; au.preload = 'metadata'; au.src = m.text;
+            const au = document.createElement('audio'); au.controls = true; au.preload = 'metadata'; au.src = media.data;
             bubble.appendChild(vl); bubble.appendChild(au);
           } else if (m.kind === 'image') {
             const media = parseMedia(m);
@@ -2003,12 +2068,8 @@
           $('recBar').classList.add('hidden'); $('composerPill').classList.remove('hidden');
           if (!recCancelled && audioChunks.length) {
             const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-            if (blob.size > 1_600_000) toast('Voice note too long (max ~60s)');
-            else {
-              const r = new FileReader();
-              r.onloadend = () => postSend('voice', r.result);
-              r.readAsDataURL(blob);
-            }
+            if (blob.size > 4_000_000) toast('Voice note too long');
+            else uploadBinaryAttachment(blob, 'voice', 15 * 1024 * 1024, 'voice.webm');
           }
           mediaRecorder = null;
           updateActionFab();

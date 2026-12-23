@@ -6,7 +6,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 
 public final class PasswordUtil {
-    private static final int ITERATIONS = 120_000;
+    private static final int ITERATIONS = 30_000;
     private static final int KEY_LENGTH = 256;
     private PasswordUtil() {}
 

@@ -42,16 +42,20 @@ public class UserDAO {
         }
     }
 
-    /** Registers a new account with name, email, and securely hashed password. Returns null if email already exists. */
+    /** Registers a new account with name, email, and securely hashed password using a single DB connection. */
     public UserAccount registerWithEmail(String name, String email, String password) throws SQLException {
         String cleanName = name.trim();
         String normalizedEmail = normalizeEmail(email);
-        if (emailExists(normalizedEmail)) return null;
-
         String passwordHash = PasswordUtil.hash(password);
         long now = System.currentTimeMillis();
 
         try (Connection c = Database.getInstance().getConnection()) {
+            try (PreparedStatement chk = c.prepareStatement("SELECT 1 FROM users WHERE LOWER(email) = ?")) {
+                chk.setString(1, normalizedEmail);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) return null;
+                }
+            }
             String username = generateUniqueUsername(c, cleanName, normalizedEmail);
             String sql = "INSERT INTO users(username, display_name, email, password_hash, last_seen) VALUES (?, ?, ?, ?, ?)";
             try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
