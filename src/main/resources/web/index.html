@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>PulseChat</title>
+  <title>Java Chat</title>
   <style>
     :root {
       /* Authentic WhatsApp-inspired light palette */
@@ -685,7 +685,7 @@
               <path d="M6.8 11.5h2l1.2-2.8 1.9 5.4 1.4-3.6h1.3l1 1h1.6" stroke="#008069" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
-          <span>PulseChat</span>
+          <span>Java Chat</span>
         </div>
         <div class="hero-copy">
           <h1>Fast, private messaging built for real life.</h1>
@@ -715,7 +715,7 @@
               <path d="M6.8 11.5h2l1.2-2.8 1.9 5.4 1.4-3.6h1.3l1 1h1.6" stroke="#008069" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
-          PulseChat
+          Java Chat
         </div>
         <div id="authTitle" class="auth-title">Welcome back</div>
         <div id="authSub" class="auth-sub">Sign in to continue your conversations</div>
@@ -769,7 +769,7 @@
             </svg>
           </div>
           <div>
-            <div class="sb-brand-title">PulseChat</div>
+            <div class="sb-brand-title">Java Chat</div>
             <div class="sb-brand-sub"><span id="connDot" class="dot online"></span><span id="connText">Online</span></div>
           </div>
         </div>
@@ -828,7 +828,7 @@
           <div id="headerAvatar" class="avatar group hdr">#</div>
         </button>
         <div class="header-info">
-          <div id="headerTitle" class="header-title">PulseChat</div>
+          <div id="headerTitle" class="header-title">Java Chat</div>
           <div id="headerSub" class="header-sub">Select a chat to start messaging</div>
         </div>
         <div class="header-actions">
@@ -1429,7 +1429,7 @@
       registerMode = reg;
       $('authBanner').classList.add('hidden');
       $('authTitle').textContent = reg ? 'Create your account' : 'Welcome back';
-      $('authSub').textContent = reg ? 'Join PulseChat in seconds — auto-logs you in' : 'Sign in to continue your conversations';
+      $('authSub').textContent = reg ? 'Join Java Chat in seconds — auto-logs you in' : 'Sign in to continue your conversations';
       $('authSubmit').textContent = reg ? 'Create Account' : 'Log In';
       $('loginTab').classList.toggle('active', !reg);
       $('registerTab').classList.toggle('active', reg);
@@ -1502,7 +1502,7 @@
     async function enterChat() {
       $('authScreen').classList.add('hidden');
       $('chatScreen').classList.remove('hidden');
-      document.title = 'PulseChat — ' + (currentDisplayName || currentUser);
+      document.title = 'Java Chat — ' + (currentDisplayName || currentUser);
       $('myName').textContent = currentDisplayName || currentUser;
       // Open SSE stream in parallel with bootstrap for faster login/signup entry
       connectEvents();
@@ -1531,7 +1531,7 @@
       activeType = null; activeTarget = null; clearContext();
       $('chatScreen').classList.add('hidden'); $('chatScreen').style.height = '';
       setAuthMode(false); $('authScreen').classList.remove('hidden');
-      document.title = 'PulseChat';
+      document.title = 'Java Chat';
     }
 
     function updateMyAvatar() {
@@ -1734,7 +1734,7 @@
       delBtn.classList.add('hidden'); subEl.className = 'header-sub';
       if (!activeType || !activeTarget) {
         av.className = 'avatar group hdr'; av.style.background = 'var(--accent)'; av.textContent = '#';
-        $('headerTitle').textContent = 'PulseChat'; subEl.textContent = 'Select a chat to start messaging'; return;
+        $('headerTitle').textContent = 'Java Chat'; subEl.textContent = 'Select a chat to start messaging'; return;
       }
       const ty = activeTypingList(activeKey());
       if (activeType === 'group') {
@@ -1832,7 +1832,7 @@
       box.innerHTML = '';
 
       if (!activeType || !activeTarget) {
-        box.innerHTML = '<div class="empty-state"><strong>Welcome to PulseChat</strong>Pick a person or create a group from the sidebar. Swipe right on any message to reply, or tap the palette icon to customize each chat theme.</div>';
+        box.innerHTML = '<div class="empty-state"><strong>Welcome to Java Chat</strong>Pick a person or create a group from the sidebar. Swipe right on any message to reply, or tap the palette icon to customize each chat theme.</div>';
         return;
       }
 
@@ -2093,7 +2093,7 @@
       const u = users.get(username) || { username, avatar: '', online: false, lastSeen: 0 };
       $('profileModalTitle').textContent = isSelf ? 'Your Profile Photo' : username;
       fillAvatar($('profileModalAvatar'), u.username, u.avatar, 'lg');
-      $('profileModalSub').textContent = isSelf ? 'Visible to everyone on PulseChat' : (u.online ? 'Online' : formatLastSeen(u.lastSeen));
+      $('profileModalSub').textContent = isSelf ? 'Visible to everyone on Java Chat' : (u.online ? 'Online' : formatLastSeen(u.lastSeen));
       $('profileSelfActions').classList.toggle('hidden', !isSelf);
       $('removePhotoBtn').classList.toggle('hidden', !isSelf || !u.avatar);
       $('profileModal').classList.remove('hidden');
@@ -2163,7 +2163,7 @@
         if (res.status === 401) { handleSessionExpired(); return; }
         const data = await res.json();
         if (!data.ok) { showSettingsBanner(data.message || 'Could not update profile.', false); return; }
-        currentDisplayName = data.displayName; $('myName').textContent = currentDisplayName; document.title = 'PulseChat — ' + currentDisplayName;
+        currentDisplayName = data.displayName; $('myName').textContent = currentDisplayName; document.title = 'Java Chat — ' + currentDisplayName;
         showSettingsBanner('Profile updated.', true);
       } catch (_) { showSettingsBanner('Connection error.', false); }
     };
