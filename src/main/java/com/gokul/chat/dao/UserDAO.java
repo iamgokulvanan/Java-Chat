@@ -84,13 +84,13 @@ public class UserDAO {
                 SELECT id, username, COALESCE(display_name, username) AS display_name,
                        COALESCE(email, '') AS email, password_hash
                 FROM users
-                WHERE LOWER(email) = ? OR username = ?
+                WHERE LOWER(email) = ? OR LOWER(username) = ?
                 LIMIT 1
                 """;
         try (Connection c = Database.getInstance().getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, lower);
-            ps.setString(2, clean);
+            ps.setString(2, lower);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next() && PasswordUtil.verify(password, rs.getString("password_hash"))) {
                     return new UserAccount(

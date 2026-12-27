@@ -1449,6 +1449,11 @@
       inp.type = inp.type === 'password' ? 'text' : 'password';
     };
 
+    async function parseSafeJson(res) {
+      const text = await res.text();
+      try { return JSON.parse(text); } catch (_) { return null; }
+    }
+
     $('authForm').onsubmit = async e => {
       e.preventDefault();
       const name = $('authName').value.trim();
@@ -1465,7 +1470,8 @@
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(registerMode ? { name, email, password } : { email, password })
         });
-        const data = await res.json();
+        const data = await parseSafeJson(res);
+        if (!data) { showBanner('Server is waking up — please wait a few seconds and try again.', false); return; }
         if (!data.ok) { showBanner(data.message || 'Authentication failed.', false); return; }
         try { if (data.email) localStorage.setItem(LAST_EMAIL_KEY, data.email); } catch (_) {}
         currentUser = data.username;
@@ -1500,14 +1506,23 @@
     }
 
     async function enterChat() {
+      // Reset transient UI state cleanly so logout -> re-login always starts fresh
+      activeType = null; activeTarget = null;
+      searchQuery = ''; if ($('searchChats')) $('searchChats').value = '';
+      lastTypingSent = false; clearTimeout(typingStopTimer);
+      clearContext();
+      users.clear(); groups.clear(); messagesByKey.clear(); unread.clear(); typingUsers.clear(); chatThemes.clear();
+
       $('authScreen').classList.add('hidden');
       $('chatScreen').classList.remove('hidden');
       document.title = 'Java Chat — ' + (currentDisplayName || currentUser);
       $('myName').textContent = currentDisplayName || currentUser;
-      // Open SSE stream in parallel with bootstrap for faster login/signup entry
-      connectEvents();
+
+      // Load initial snapshot first so live SSE events never get overwritten by bootstrap
       await loadBootstrap();
-      renderSidebar(); renderHeader(); renderMessages(); applyChatTheme(); updateActionFab();
+      if (!currentUser) return;
+      connectEvents();
+      renderSidebar(); renderHeader(); renderMessages(); updateComposerState(); applyChatTheme();
       if (window.innerWidth <= 720) openDrawer();
     }
 
@@ -1524,13 +1539,24 @@
       updateMyAvatar();
     }
 
+    let sseCheckInFlight = false;
     function handleSessionExpired() {
       if (eventSource) { eventSource.close(); eventSource = null; }
+      if (mediaRecorder && mediaRecorder.state === 'recording') { recCancelled = true; try { mediaRecorder.stop(); } catch (_) {} }
+      clearTimeout(typingStopTimer); lastTypingSent = false;
       currentUser = null; currentDisplayName = null; currentEmail = null;
+      searchQuery = ''; if ($('searchChats')) $('searchChats').value = '';
       users.clear(); groups.clear(); messagesByKey.clear(); unread.clear(); typingUsers.clear(); chatThemes.clear();
-      activeType = null; activeTarget = null; clearContext();
+      activeType = null; activeTarget = null; shareMsg = null;
+      clearContext(); closeMsgMenu(); closeDrawer();
+      ['settingsModal','profileModal','groupModal','shareModal','themeModal','lightbox','emojiPicker','attachMenu'].forEach(id => {
+        const el = $(id); if (el) el.classList.add('hidden');
+      });
       $('chatScreen').classList.add('hidden'); $('chatScreen').style.height = '';
-      setAuthMode(false); $('authScreen').classList.remove('hidden');
+      updateComposerState(); applyChatTheme();
+      setAuthMode(false);
+      $('authSubmit').disabled = false; $('authSubmit').textContent = 'Log In';
+      $('authScreen').classList.remove('hidden');
       document.title = 'Java Chat';
     }
 
@@ -1545,9 +1571,15 @@
 
     function connectEvents() {
       if (eventSource) eventSource.close();
-      eventSource = new EventSource('/api/events', { withCredentials: true });
-      eventSource.onopen = () => { $('connDot').className = 'dot online'; $('connText').textContent = 'Online'; };
-      eventSource.onmessage = ev => {
+      const expectedUser = currentUser;
+      const es = new EventSource('/api/events', { withCredentials: true });
+      eventSource = es;
+      es.onopen = () => {
+        if (eventSource !== es || !currentUser) return;
+        $('connDot').className = 'dot online'; $('connText').textContent = 'Online';
+      };
+      es.onmessage = ev => {
+        if (eventSource !== es || !currentUser || currentUser !== expectedUser) return;
         try {
           const evData = JSON.parse(ev.data);
           if (evData.type === 'users') {
@@ -1583,7 +1615,16 @@
           }
         } catch (_) {}
       };
-      eventSource.onerror = () => { $('connDot').className = 'dot offline'; $('connText').textContent = 'Reconnecting...'; };
+      es.onerror = () => {
+        if (eventSource !== es || !currentUser) return;
+        $('connDot').className = 'dot offline'; $('connText').textContent = 'Reconnecting...';
+        if (!sseCheckInFlight) {
+          sseCheckInFlight = true;
+          fetch('/api/me', { credentials: 'same-origin' }).then(r => {
+            if (r.status === 401 && currentUser === expectedUser) handleSessionExpired();
+          }).catch(() => {}).finally(() => { sseCheckInFlight = false; });
+        }
+      };
     }
 
     // Typing
@@ -2228,11 +2269,20 @@
 
     function escapeHtml(s) { return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
+    let loggingOut = false;
     async function doLogout() {
-      sendTypingState(false);
-      if (eventSource) { eventSource.close(); eventSource = null; }
-      try { await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch (_) {}
-      handleSessionExpired();
+      if (loggingOut) return;
+      loggingOut = true;
+      try {
+        sendTypingState(false);
+        clearTimeout(typingStopTimer);
+        if (eventSource) { eventSource.close(); eventSource = null; }
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (_) {
+      } finally {
+        handleSessionExpired();
+        loggingOut = false;
+      }
     }
     $('logoutBtn').onclick = doLogout;
 

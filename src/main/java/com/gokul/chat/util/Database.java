@@ -11,7 +11,7 @@ import java.sql.Statement;
 public final class Database {
     private static final Logger logger = Log.get(Database.class);
     private static final String DEFAULT_H2_URL =
-            "jdbc:h2:file:./data/java_chat_app;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            "jdbc:h2:file:./data/java_chat_app;MODE=MySQL;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000";
     private static final Database INSTANCE = new Database();
 
     private final String url;
@@ -40,7 +40,7 @@ public final class Database {
 
     public boolean isUsingEmbeddedH2() { return usingEmbeddedH2; }
 
-    public void initialize() throws SQLException {
+    public synchronized void initialize() throws SQLException {
         String createUsers = """
                 CREATE TABLE IF NOT EXISTS users (
                     id BIGINT PRIMARY KEY AUTO_INCREMENT,

@@ -169,6 +169,13 @@ public final class WebChatServer {
             }
 
             hub.notifyUserRegistered(account.username());
+            // Clean up any previous session cookie on this browser before issuing a new one
+            String prevToken = readCookie(ex, SESSION_COOKIE);
+            if (prevToken != null && !prevToken.isBlank()) {
+                try { sessionDAO.deleteSession(prevToken); } catch (SQLException ignored) {}
+                closeSseForToken(prevToken);
+            }
+
             SessionInfo session = sessionDAO.createSession(account.username());
             setSessionCookie(ex, session.token(), SessionDAO.SESSION_DURATION_MS / 1000);
             logger.info("Registered & auto-logged in {} ({})", account.username(), account.email());
@@ -200,6 +207,13 @@ public final class WebChatServer {
             if (account == null) {
                 sendJson(ex, 401, "{\"ok\":false,\"message\":\"Invalid email or password.\"}");
                 return;
+            }
+
+            // Clean up any previous session cookie on this browser before issuing a new one
+            String prevToken = readCookie(ex, SESSION_COOKIE);
+            if (prevToken != null && !prevToken.isBlank()) {
+                try { sessionDAO.deleteSession(prevToken); } catch (SQLException ignored) {}
+                closeSseForToken(prevToken);
             }
 
             SessionInfo session = sessionDAO.createSession(account.username());
@@ -252,13 +266,7 @@ public final class WebChatServer {
             String token = extractToken(ex, str(body, "token"));
             if (token != null && !token.isBlank()) {
                 sessionDAO.deleteSession(token);
-                Set<WebSession> streams = activeSseByToken.remove(token);
-                if (streams != null) {
-                    for (WebSession ws : streams) {
-                        hub.leave(ws);
-                        ws.close();
-                    }
-                }
+                closeSseForToken(token);
             }
         } catch (Exception ignored) {}
         clearSessionCookie(ex);
@@ -364,7 +372,7 @@ public final class WebChatServer {
         Headers h = ex.getResponseHeaders();
         sendCors(h);
         h.set("Content-Type", "text/event-stream; charset=UTF-8");
-        h.set("Cache-Control", "no-cache");
+        h.set("Cache-Control", "no-cache, no-transform");
         h.set("Connection", "keep-alive");
         h.set("X-Accel-Buffering", "no");
         ex.sendResponseHeaders(200, 0);
@@ -946,9 +954,21 @@ public final class WebChatServer {
         ex.getResponseHeaders().add("Set-Cookie", cookie);
     }
 
+    private void closeSseForToken(String token) {
+        Set<WebSession> streams = activeSseByToken.remove(token);
+        if (streams != null) {
+            for (WebSession ws : streams) {
+                hub.leave(ws);
+                ws.close();
+            }
+        }
+    }
+
     private static boolean isHttps(HttpExchange ex) {
         String proto = ex.getRequestHeaders().getFirst("X-Forwarded-Proto");
-        return proto != null && proto.toLowerCase(Locale.ROOT).startsWith("https");
+        if (proto != null && proto.toLowerCase(Locale.ROOT).contains("https")) return true;
+        String forwarded = ex.getRequestHeaders().getFirst("Forwarded");
+        return forwarded != null && forwarded.toLowerCase(Locale.ROOT).contains("proto=https");
     }
 
     private void removeSse(String token, WebSession ws) {
@@ -996,9 +1016,13 @@ public final class WebChatServer {
         Headers h = ex.getResponseHeaders();
         h.set("Content-Type", "application/json; charset=UTF-8");
         h.set("Cache-Control", "no-store");
-        ex.sendResponseHeaders(status, bytes.length);
-        try (OutputStream os = ex.getResponseBody()) {
-            os.write(bytes);
+        try {
+            ex.sendResponseHeaders(status, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(bytes);
+            }
+        } catch (IOException ignored) {
+            try { ex.close(); } catch (Exception ignored2) {}
         }
     }
 

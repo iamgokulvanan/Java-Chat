@@ -60,8 +60,9 @@ public final class ChatHub {
     }
 
     public boolean hasUser(String username) {
+        if (username == null || username.isBlank()) return false;
         for (ChatSession s : sessions) {
-            if (username.equals(s.getUsername())) return true;
+            if (username.equalsIgnoreCase(s.getUsername())) return true;
         }
         return false;
     }
@@ -116,7 +117,7 @@ public final class ChatHub {
         long now = System.currentTimeMillis();
         boolean anyOtherOnline = false;
         for (String m : members) {
-            if (!m.equals(from) && hasUser(m)) {
+            if (!m.equalsIgnoreCase(from) && hasUser(m)) {
                 anyOtherOnline = true;
                 break;
             }
@@ -162,8 +163,10 @@ public final class ChatHub {
             long groupId = Long.parseLong(target);
             if (!groupDAO.isMember(groupId, from)) return;
             String convKey = MessageDAO.groupKey(groupId);
-            Set<String> others = new HashSet<>(groupDAO.getGroupMembers(groupId));
-            others.remove(from);
+            Set<String> others = new HashSet<>();
+            for (String m : groupDAO.getGroupMembers(groupId)) {
+                if (!m.equalsIgnoreCase(from)) others.add(m);
+            }
             deliverToUsers(others, s -> s.sendTyping(convKey, from, typing));
         } else if ("dm".equals(convType) && target != null && !target.isBlank()) {
             String convKey = MessageDAO.dmKey(from, target);
@@ -247,9 +250,13 @@ public final class ChatHub {
     }
 
     private void deliverToUsers(Set<String> users, java.util.function.Consumer<ChatSession> action) {
+        Set<String> lowerTargets = new HashSet<>();
+        for (String name : users) {
+            if (name != null && !name.isBlank()) lowerTargets.add(name.toLowerCase(Locale.ROOT));
+        }
         for (ChatSession s : sessions) {
             String u = s.getUsername();
-            if (u != null && users.contains(u)) {
+            if (u != null && lowerTargets.contains(u.toLowerCase(Locale.ROOT))) {
                 action.accept(s);
             }
         }
