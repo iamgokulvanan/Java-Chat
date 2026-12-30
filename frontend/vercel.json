@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://java-chat-application-2kl0.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://java-chat-application-2kl0.onrender.com/health"
+    },
+    {
+      "source": "/((?!api/|health).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

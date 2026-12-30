@@ -1,0 +1,92 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --wall-bg: #efeae2;
+  --wall-dot: rgba(11, 20, 26, 0.06);
+  --bubble-out: #d9fdd3;
+  --bubble-out-text: #111b21;
+  --bubble-in: #ffffff;
+  --bubble-in-text: #111b21;
+  --chat-accent: #00a884;
+  --tick-read: #53bdeb;
+}
+
+.dark {
+  --wall-bg: #0b141a;
+  --wall-dot: rgba(255, 255, 255, 0.045);
+  --bubble-out: #005c4b;
+  --bubble-out-text: #e9edef;
+  --bubble-in: #202c33;
+  --bubble-in-text: #e9edef;
+  --chat-accent: #00a884;
+}
+
+[data-chat-theme="ocean"] {
+  --wall-bg: #e0f2fe;
+  --wall-dot: rgba(2, 132, 199, 0.09);
+  --bubble-out: #bae6fd;
+  --bubble-out-text: #0c4a6e;
+  --chat-accent: #0284c7;
+}
+[data-chat-theme="midnight"] {
+  --wall-bg: #0b141a;
+  --wall-dot: rgba(255, 255, 255, 0.045);
+  --bubble-out: #005c4b;
+  --bubble-out-text: #e9edef;
+  --bubble-in: #202c33;
+  --bubble-in-text: #e9edef;
+  --chat-accent: #00a884;
+}
+[data-chat-theme="sunset"] {
+  --wall-bg: #fff1eb;
+  --wall-dot: rgba(234, 88, 12, 0.08);
+  --bubble-out: #ffd8c4;
+  --bubble-out-text: #431407;
+  --chat-accent: #ea580c;
+}
+[data-chat-theme="lavender"] {
+  --wall-bg: #f3e8ff;
+  --wall-dot: rgba(124, 58, 237, 0.08);
+  --bubble-out: #e9d5ff;
+  --bubble-out-text: #3b0764;
+  --chat-accent: #7c3aed;
+}
+[data-chat-theme="forest"] {
+  --wall-bg: #ecfdf5;
+  --wall-dot: rgba(5, 150, 105, 0.09);
+  --bubble-out: #bbf7d0;
+  --bubble-out-text: #064e3b;
+  --chat-accent: #059669;
+}
+
+.chat-wallpaper {
+  background-color: var(--wall-bg);
+  background-image:
+    radial-gradient(var(--wall-dot) 1.1px, transparent 1.1px),
+    radial-gradient(var(--wall-dot) 0.8px, transparent 0.8px);
+  background-size: 28px 28px;
+  background-position: 0 0, 14px 14px;
+}
+
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-msg-in {
+  animation: msgIn 0.14s ease-out;
+}
+@keyframes flashHighlight {
+  0% { filter: brightness(0.84); }
+  100% { filter: brightness(1); }
+}
+.animate-flash {
+  animation: flashHighlight 0.9s ease-out;
+  box-shadow: 0 0 0 3px var(--chat-accent);
+}
+html, body, #root {
+  height: 100%;
+  height: 100dvh;
+  overscroll-behavior: none;
+}

@@ -39,6 +39,24 @@ public final class WebChatServer {
     private static final int MAX_VOICE_LEN = 2_400_000;
     private static final int MAX_IMAGE_LEN = 6_000_000;
     private static final int MAX_MEDIA_LEN = 11_500_000;
+    private static final Set<String> ALLOWED_ORIGINS = loadAllowedOrigins();
+
+    private static Set<String> loadAllowedOrigins() {
+        Set<String> set = new HashSet<>();
+        set.add("http://localhost:5173");
+        set.add("http://127.0.0.1:5173");
+        set.add("http://localhost:3000");
+        set.add("http://localhost:8080");
+        set.add("https://java-chat-application-2kl0.onrender.com");
+        String env = System.getenv("ALLOWED_ORIGINS");
+        if (env != null && !env.isBlank()) {
+            for (String o : env.split(",")) {
+                String trimmed = o.trim().replaceAll("/+$", "");
+                if (!trimmed.isEmpty()) set.add(trimmed.toLowerCase(Locale.ROOT));
+            }
+        }
+        return set;
+    }
 
     private final ChatHub hub;
     private final UserDAO userDAO = new UserDAO();
@@ -112,7 +130,7 @@ public final class WebChatServer {
 
     private void handleIndex(HttpExchange ex) throws IOException {
         if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
-            sendCors(ex.getResponseHeaders());
+            applyCors(ex);
             ex.sendResponseHeaders(204, -1);
             return;
         }
@@ -249,7 +267,8 @@ public final class WebChatServer {
             }
             // Refresh persistent cookie lifetime on active visit
             setSessionCookie(ex, session.token(), SessionDAO.SESSION_DURATION_MS / 1000);
-            sendJson(ex, 200, "{\"ok\":true,\"username\":" + jsonStr(account.username())
+            sendJson(ex, 200, "{\"ok\":true,\"token\":" + jsonStr(session.token())
+                    + ",\"username\":" + jsonStr(account.username())
                     + ",\"displayName\":" + jsonStr(account.displayName())
                     + ",\"email\":" + jsonStr(account.email()) + "}");
         } catch (Exception e) {
@@ -370,7 +389,7 @@ public final class WebChatServer {
             return;
         }
         Headers h = ex.getResponseHeaders();
-        sendCors(h);
+        applyCors(ex);
         h.set("Content-Type", "text/event-stream; charset=UTF-8");
         h.set("Cache-Control", "no-cache, no-transform");
         h.set("Connection", "keep-alive");
@@ -573,6 +592,7 @@ public final class WebChatServer {
         long length = Files.size(file);
         String mime = guessMime(name, "");
         Headers h = ex.getResponseHeaders();
+        applyCors(ex);
         h.set("Content-Type", mime);
         h.set("Accept-Ranges", "bytes");
         h.set("Cache-Control", "public, max-age=31536000, immutable");
@@ -917,6 +937,11 @@ public final class WebChatServer {
     private static String extractToken(HttpExchange ex, String fallbackBodyToken) {
         String cookieToken = readCookie(ex, SESSION_COOKIE);
         if (cookieToken != null && !cookieToken.isBlank()) return cookieToken;
+        String authHeader = ex.getRequestHeaders().getFirst("Authorization");
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String bearer = authHeader.substring(7).trim();
+            if (!bearer.isEmpty()) return bearer;
+        }
         String qToken = queryParam(ex.getRequestURI().getRawQuery(), "token");
         if (qToken != null && !qToken.isBlank()) return qToken;
         if (fallbackBodyToken != null && !fallbackBodyToken.isBlank()) return fallbackBodyToken;
@@ -941,17 +966,36 @@ public final class WebChatServer {
 
     private static void setSessionCookie(HttpExchange ex, String token, long maxAgeSeconds) {
         boolean secure = isHttps(ex);
+        boolean crossOrigin = isCrossOrigin(ex);
+        String sameSite = (secure && crossOrigin) ? "None" : "Lax";
         String cookie = SESSION_COOKIE + "=" + token
-                + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + maxAgeSeconds
+                + "; Path=/; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAgeSeconds
                 + (secure ? "; Secure" : "");
         ex.getResponseHeaders().add("Set-Cookie", cookie);
     }
 
     private static void clearSessionCookie(HttpExchange ex) {
         boolean secure = isHttps(ex);
-        String cookie = SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        boolean crossOrigin = isCrossOrigin(ex);
+        String sameSite = (secure && crossOrigin) ? "None" : "Lax";
+        String cookie = SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=" + sameSite + "; Max-Age=0"
                 + (secure ? "; Secure" : "");
         ex.getResponseHeaders().add("Set-Cookie", cookie);
+    }
+
+    private static boolean isCrossOrigin(HttpExchange ex) {
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        if (origin == null || origin.isBlank()) return false;
+        String host = ex.getRequestHeaders().getFirst("Host");
+        if (host == null || host.isBlank()) return true;
+        return !origin.toLowerCase(Locale.ROOT).contains(host.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isAllowedOrigin(String origin) {
+        if (origin == null || origin.isBlank()) return false;
+        String lower = origin.trim().replaceAll("/+$", "").toLowerCase(Locale.ROOT);
+        if (ALLOWED_ORIGINS.contains(lower)) return true;
+        return lower.startsWith("https://") && lower.endsWith(".vercel.app");
     }
 
     private void closeSseForToken(String token) {
@@ -993,10 +1037,11 @@ public final class WebChatServer {
 
     private boolean handlePreflight(HttpExchange ex, String expectedMethod) throws IOException {
         if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
+            applyCors(ex);
             Headers h = ex.getResponseHeaders();
-            sendCors(h);
             h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            h.set("Access-Control-Allow-Headers", "Content-Type");
+            h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range");
+            h.set("Access-Control-Max-Age", "86400");
             ex.sendResponseHeaders(204, -1);
             return true;
         }
@@ -1007,13 +1052,21 @@ public final class WebChatServer {
         return false;
     }
 
-    private static void sendCors(Headers h) {
-        h.set("Access-Control-Allow-Origin", "*");
+    private static void applyCors(HttpExchange ex) {
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        Headers h = ex.getResponseHeaders();
+        if (isAllowedOrigin(origin)) {
+            h.set("Access-Control-Allow-Origin", origin);
+            h.set("Access-Control-Allow-Credentials", "true");
+            h.set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length");
+            h.set("Vary", "Origin");
+        }
     }
 
     private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         Headers h = ex.getResponseHeaders();
+        applyCors(ex);
         h.set("Content-Type", "application/json; charset=UTF-8");
         h.set("Cache-Control", "no-store");
         try {
