@@ -371,8 +371,11 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await api.logout();
-    resetAllState();
+    try {
+      await api.logout();
+    } finally {
+      resetAllState();
+    }
   };
 
   const handleSendText = async (text: string) => {

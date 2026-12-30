@@ -282,9 +282,8 @@ public final class WebChatServer {
         try {
             String bodyText = readBody(ex);
             Map<String, Object> body = bodyText.isBlank() ? Collections.emptyMap() : parseJson(bodyText);
-            String token = extractToken(ex, str(body, "token"));
-            if (token != null && !token.isBlank()) {
-                sessionDAO.deleteSession(token);
+            for (String token : collectTokens(ex, str(body, "token"))) {
+                try { sessionDAO.deleteSession(token); } catch (SQLException ignored) {}
                 closeSseForToken(token);
             }
         } catch (Exception ignored) {}
@@ -924,28 +923,43 @@ public final class WebChatServer {
     // --- Session & Cookie Helpers ---
 
     private SessionInfo resolveSession(HttpExchange ex, String fallbackBodyToken) {
-        String token = extractToken(ex, fallbackBodyToken);
-        if (token == null || token.isBlank()) return null;
+        List<String> candidates = collectTokens(ex, fallbackBodyToken);
+        if (candidates.isEmpty()) return null;
         try {
-            return sessionDAO.findValidSession(token);
+            for (String token : candidates) {
+                SessionInfo valid = sessionDAO.findValidSession(token);
+                if (valid != null) return valid;
+            }
+            return null;
         } catch (SQLException e) {
             logger.error("Could not validate session", e);
             return null;
         }
     }
 
-    private static String extractToken(HttpExchange ex, String fallbackBodyToken) {
-        String cookieToken = readCookie(ex, SESSION_COOKIE);
-        if (cookieToken != null && !cookieToken.isBlank()) return cookieToken;
+    /**
+     * Collects candidate session tokens in priority order:
+     * 1) Explicit Authorization: Bearer header
+     * 2) Explicit ?token= query param (used by direct cross-origin SSE streams)
+     * 3) HttpOnly chat_session cookie
+     * 4) Fallback JSON body token
+     * Checking explicit tokens before cookies ensures a stale cookie on a different
+     * origin (e.g. an old Render cookie when using the Vercel frontend) never blocks
+     * a valid active session.
+     */
+    private static List<String> collectTokens(HttpExchange ex, String fallbackBodyToken) {
+        LinkedHashSet<String> tokens = new LinkedHashSet<>();
         String authHeader = ex.getRequestHeaders().getFirst("Authorization");
         if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
             String bearer = authHeader.substring(7).trim();
-            if (!bearer.isEmpty()) return bearer;
+            if (!bearer.isEmpty()) tokens.add(bearer);
         }
         String qToken = queryParam(ex.getRequestURI().getRawQuery(), "token");
-        if (qToken != null && !qToken.isBlank()) return qToken;
-        if (fallbackBodyToken != null && !fallbackBodyToken.isBlank()) return fallbackBodyToken;
-        return null;
+        if (qToken != null && !qToken.isBlank()) tokens.add(qToken.trim());
+        String cookieToken = readCookie(ex, SESSION_COOKIE);
+        if (cookieToken != null && !cookieToken.isBlank()) tokens.add(cookieToken.trim());
+        if (fallbackBodyToken != null && !fallbackBodyToken.isBlank()) tokens.add(fallbackBodyToken.trim());
+        return new ArrayList<>(tokens);
     }
 
     private static String readCookie(HttpExchange ex, String name) {
@@ -986,6 +1000,13 @@ public final class WebChatServer {
     private static boolean isCrossOrigin(HttpExchange ex) {
         String origin = ex.getRequestHeaders().getFirst("Origin");
         if (origin == null || origin.isBlank()) return false;
+        String forwardedHost = ex.getRequestHeaders().getFirst("X-Forwarded-Host");
+        if (forwardedHost != null && !forwardedHost.isBlank()) {
+            String primaryHost = forwardedHost.split(",")[0].trim().toLowerCase(Locale.ROOT);
+            if (!primaryHost.isEmpty() && origin.toLowerCase(Locale.ROOT).contains(primaryHost)) {
+                return false;
+            }
+        }
         String host = ex.getRequestHeaders().getFirst("Host");
         if (host == null || host.isBlank()) return true;
         return !origin.toLowerCase(Locale.ROOT).contains(host.toLowerCase(Locale.ROOT));

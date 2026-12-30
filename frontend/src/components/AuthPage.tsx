@@ -38,10 +38,19 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (user: AuthUser
         setError('Please enter a valid email address.');
         return;
       }
-    }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters.');
+        return;
+      }
+    } else {
+      if (!cleanEmail) {
+        setError('Please enter your email or username.');
+        return;
+      }
+      if (!password) {
+        setError('Please enter your password.');
+        return;
+      }
     }
 
     setLoading(true);
